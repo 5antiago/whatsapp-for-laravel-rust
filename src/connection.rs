@@ -1,0 +1,159 @@
+use std::fmt;
+use std::time::Duration;
+
+use url::{Host, Url};
+
+use crate::{BusinessAccountId, Error, PhoneNumberId};
+
+const GRAPH_BASE_URL: &str = "https://graph.facebook.com";
+
+/// Settings for one outbound connection. Validated when used to build a client.
+pub struct ConnectionConfig {
+    access_token: String,
+    phone_number_id: String,
+    api_version: String,
+    business_account_id: Option<String>,
+    timeout: Duration,
+    base_url: String,
+}
+
+impl ConnectionConfig {
+    /// Uses Meta's HTTPS endpoint and a default timeout of 30 seconds.
+    pub fn new(
+        access_token: impl Into<String>,
+        phone_number_id: impl AsRef<str>,
+        api_version: impl Into<String>,
+    ) -> Self {
+        Self {
+            access_token: access_token.into(),
+            phone_number_id: phone_number_id.as_ref().to_owned(),
+            api_version: api_version.into(),
+            business_account_id: None,
+            timeout: Duration::from_secs(30),
+            base_url: GRAPH_BASE_URL.to_owned(),
+        }
+    }
+
+    /// Associates an optional business account with this connection.
+    pub fn business_account_id(mut self, id: impl AsRef<str>) -> Self {
+        self.business_account_id = Some(id.as_ref().to_owned());
+        self
+    }
+
+    /// Sets a positive outbound HTTP timeout.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Overrides the destination for controlled tests or an explicitly trusted HTTPS endpoint.
+    ///
+    /// Plain HTTP is restricted to loopback hosts.
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = url.into();
+        self
+    }
+
+    pub(crate) fn validate(self) -> Result<Connection, Error> {
+        if self.access_token.is_empty()
+            || !self
+                .access_token
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(Error::InvalidConfiguration(
+                "WHATSAPP_ACCESS_TOKEN must be a nonempty bearer token without whitespace",
+            ));
+        }
+        let phone_number_id = PhoneNumberId::new(self.phone_number_id).map_err(|_| {
+            Error::InvalidConfiguration("WHATSAPP_PHONE_NUMBER_ID must contain decimal digits")
+        })?;
+        let business_account_id = self
+            .business_account_id
+            .map(BusinessAccountId::new)
+            .transpose()
+            .map_err(|_| {
+                Error::InvalidConfiguration(
+                    "WHATSAPP_BUSINESS_ACCOUNT_ID must contain decimal digits",
+                )
+            })?;
+        if !valid_version(&self.api_version) {
+            return Err(Error::InvalidConfiguration(
+                "WHATSAPP_API_VERSION must use the Graph version format, for example v27.0",
+            ));
+        }
+        if self.timeout.is_zero() || self.timeout > Duration::from_secs(u64::from(u32::MAX)) {
+            return Err(Error::InvalidConfiguration(
+                "WHATSAPP_TIMEOUT must be greater than zero and at most 4294967295 seconds",
+            ));
+        }
+
+        let invalid_url = || {
+            Error::InvalidConfiguration(
+                "the Graph base URL must use HTTPS (or HTTP on loopback) without credentials, query, or fragment",
+            )
+        };
+        let mut endpoint = Url::parse(&self.base_url).map_err(|_| invalid_url())?;
+        let loopback = match endpoint.host() {
+            Some(Host::Domain("localhost")) => true,
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            _ => false,
+        };
+        if endpoint.host().is_none()
+            || !(endpoint.scheme() == "https" || endpoint.scheme() == "http" && loopback)
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(invalid_url());
+        }
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| invalid_url())?
+            .pop_if_empty()
+            .extend([
+                self.api_version.as_str(),
+                phone_number_id.as_str(),
+                "messages",
+            ]);
+
+        Ok(Connection {
+            access_token: self.access_token,
+            phone_number_id,
+            business_account_id,
+            timeout: self.timeout,
+            endpoint,
+        })
+    }
+}
+
+impl fmt::Debug for ConnectionConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ConnectionConfig")
+            .finish_non_exhaustive()
+    }
+}
+
+fn valid_version(version: &str) -> bool {
+    version
+        .strip_prefix('v')
+        .and_then(|version| version.split_once('.'))
+        .is_some_and(|(major, minor)| {
+            major.parse::<u16>().is_ok_and(|version| version > 0)
+                && !major.starts_with('0')
+                && major.bytes().all(|byte| byte.is_ascii_digit())
+                && !minor.is_empty()
+                && minor.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+pub(crate) struct Connection {
+    pub(crate) access_token: String,
+    pub(crate) phone_number_id: PhoneNumberId,
+    pub(crate) business_account_id: Option<BusinessAccountId>,
+    pub(crate) timeout: Duration,
+    pub(crate) endpoint: Url,
+}

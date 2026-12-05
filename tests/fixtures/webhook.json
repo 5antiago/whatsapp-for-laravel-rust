@@ -1,0 +1,101 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "102290129340398",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550783881",
+              "phone_number_id": "106540352242922"
+            },
+            "contacts": [
+              {
+                "wa_id": "16505551234",
+                "user_id": "US.Test1",
+                "profile": { "name": "Pablo M." }
+              },
+              {
+                "user_id": "AR.Test2",
+                "profile": { "name": "María", "username": "maria" }
+              }
+            ],
+            "messages": [
+              {
+                "id": "wamid.first",
+                "from": "16505551234",
+                "from_user_id": "US.Test1",
+                "timestamp": "1758254144",
+                "type": "text",
+                "context": { "id": "wamid.previous", "from": "15550783881" },
+                "text": { "body": "  Hello!  " }
+              },
+              {
+                "id": "wamid.future",
+                "from": "16505551234",
+                "timestamp": "1758254145",
+                "type": "future_format",
+                "future_format": { "sample": ["alpha", "beta"] }
+              },
+              {
+                "id": "wamid.broken",
+                "from": "16505551234",
+                "timestamp": "1758254146",
+                "type": "text",
+                "text": false
+              },
+              {
+                "id": "wamid.scoped",
+                "from_user_id": "AR.Test2",
+                "timestamp": "1758254147",
+                "type": "text",
+                "text": { "body": "Hola" }
+              }
+            ],
+            "statuses": [
+              { "id": "wamid.out", "status": "sent", "timestamp": "1758254148", "recipient_id": "16505551234" },
+              { "id": "wamid.out", "status": "delivered", "timestamp": "1758254149", "recipient_user_id": "US.Test1" },
+              { "id": "wamid.out", "status": "read", "timestamp": "1758254150", "recipient_user_id": "US.Test1" },
+              {
+                "id": "wamid.failed",
+                "status": "failed",
+                "timestamp": "1758254151",
+                "errors": [
+                  { "code": 131026, "title": "Message undeliverable", "error_data": { "details": "Message undeliverable" } }
+                ]
+              },
+              { "id": "wamid.out", "status": "future", "timestamp": "1758254152", "new_field": true }
+            ]
+          }
+        },
+        {
+          "field": "future_account_update",
+          "value": { "hello": "world" }
+        }
+      ]
+    },
+    {
+      "id": "102290129340399",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "metadata": { "phone_number_id": "106540352242923" },
+            "messages": [
+              {
+                "id": "wamid.second",
+                "from": "16505551235",
+                "timestamp": "1758254153",
+                "type": "text",
+                "text": { "body": "Hello again" }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,283 @@
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{MAX_BODY_BYTES, signature::Signature};
+use crate::events::{
+    Contact, IncomingMessage, MessageDelivered, MessageFailed, MessageRead, MessageReceived,
+    MessageSent, StatusUpdate, UnknownMessageReceived, UnknownWebhookReceived, WebhookMetadata,
+};
+use crate::{BusinessAccountId, Error, PhoneNumberId};
+
+/// An event decoded from an authenticated webhook.
+#[non_exhaustive]
+pub enum WebhookEvent {
+    /// An incoming individual text message.
+    Received(MessageReceived),
+    /// An outgoing message sent by Meta.
+    Sent(MessageSent),
+    /// Delivery to a recipient device.
+    Delivered(MessageDelivered),
+    /// A recipient read the outgoing message.
+    Read(MessageRead),
+    /// The outgoing message failed.
+    Failed(MessageFailed),
+    /// An unrecognized or unsupported incoming message.
+    UnknownMessage(UnknownMessageReceived),
+    /// An unrecognized change, envelope object, status, or malformed item.
+    UnknownWebhook(UnknownWebhookReceived),
+}
+
+impl WebhookEvent {
+    /// Dispatches this event and awaits Laravel's native listener chain.
+    ///
+    /// Call from an active Laravel application scope.
+    pub async fn dispatch(self) -> laravel::Result<()> {
+        if laravel::context::Context::current().is_none() {
+            return Err(Error::ApplicationScope.into());
+        }
+        match self {
+            Self::Received(event) => event.dispatch().await,
+            Self::Sent(event) => event.dispatch().await,
+            Self::Delivered(event) => event.dispatch().await,
+            Self::Read(event) => event.dispatch().await,
+            Self::Failed(event) => event.dispatch().await,
+            Self::UnknownMessage(event) => event.dispatch().await,
+            Self::UnknownWebhook(event) => event.dispatch().await,
+        }
+    }
+}
+
+/// A size-limited, HMAC-authenticated webhook batch.
+pub struct VerifiedWebhook {
+    events: Vec<WebhookEvent>,
+}
+
+impl VerifiedWebhook {
+    /// Verifies Meta's signature header against the original request bytes, then decodes the batch.
+    ///
+    /// Use this when an application supplies its own webhook route or acknowledgement strategy.
+    /// A custom route must apply its own streaming body limit before collecting bytes.
+    pub fn from_signed_body(
+        app_secret: &str,
+        signature_header: &str,
+        body: &[u8],
+    ) -> Result<Self, Error> {
+        if body.len() > MAX_BODY_BYTES {
+            return Err(Error::WebhookBodyTooLarge);
+        }
+        Signature::parse(signature_header)?.verify(app_secret, body)?;
+        Self::parse_authenticated(body)
+    }
+
+    /// Returns the decoded events for application-specific processing.
+    pub fn into_events(self) -> impl Iterator<Item = WebhookEvent> {
+        self.events.into_iter()
+    }
+
+    /// Dispatches the batch in traversal order and stops on the first listener error.
+    ///
+    /// If Meta replays a batch, earlier successfully dispatched events can run again.
+    /// Use idempotent listeners or deduplicate events in durable application storage.
+    pub async fn dispatch(self) -> laravel::Result<()> {
+        for event in self.into_events() {
+            event.dispatch().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn parse_authenticated(body: &[u8]) -> Result<Self, Error> {
+        let raw: Value = serde_json::from_slice(body).map_err(|_| Error::InvalidWebhookPayload)?;
+        let object = raw
+            .get("object")
+            .and_then(Value::as_str)
+            .filter(|object| !object.is_empty())
+            .ok_or(Error::InvalidWebhookPayload)?;
+        let entries = raw
+            .get("entry")
+            .and_then(Value::as_array)
+            .ok_or(Error::InvalidWebhookPayload)?;
+        let mut events = Vec::new();
+        if object != "whatsapp_business_account" {
+            events.push(unknown(
+                object.to_owned(),
+                None,
+                metadata(None, &Value::Null),
+                raw,
+            ));
+            return Ok(Self { events });
+        }
+
+        for entry in entries {
+            let account = read::<BusinessAccountId>(entry.get("id"));
+            let Some(changes) = entry.get("changes").and_then(Value::as_array) else {
+                events.push(unknown(
+                    object.to_owned(),
+                    None,
+                    metadata(account, &Value::Null),
+                    entry.clone(),
+                ));
+                continue;
+            };
+            for change in changes {
+                decode_change(object, account.clone(), change, &mut events);
+            }
+        }
+        Ok(Self { events })
+    }
+}
+
+fn read<T: for<'de> Deserialize<'de>>(value: Option<&Value>) -> Option<T> {
+    serde_json::from_value(value?.clone()).ok()
+}
+
+fn metadata(business_account_id: Option<BusinessAccountId>, value: &Value) -> WebhookMetadata {
+    WebhookMetadata {
+        business_account_id,
+        phone_number_id: read::<PhoneNumberId>(value.get("phone_number_id")),
+        display_phone_number: read(value.get("display_phone_number")),
+    }
+}
+
+fn unknown(
+    object: String,
+    field: Option<String>,
+    metadata: WebhookMetadata,
+    raw: Value,
+) -> WebhookEvent {
+    WebhookEvent::UnknownWebhook(UnknownWebhookReceived {
+        object,
+        field,
+        metadata,
+        raw,
+    })
+}
+
+fn decode_change(
+    object: &str,
+    account: Option<BusinessAccountId>,
+    change: &Value,
+    events: &mut Vec<WebhookEvent>,
+) {
+    let field = change.get("field").and_then(Value::as_str);
+    let value = &change["value"];
+    let metadata = metadata(account, &value["metadata"]);
+    let messages = value.get("messages").and_then(Value::as_array);
+    let statuses = value.get("statuses").and_then(Value::as_array);
+    if field != Some("messages") || messages.is_none() && statuses.is_none() {
+        events.push(unknown(
+            object.to_owned(),
+            field.map(str::to_owned),
+            metadata,
+            change.clone(),
+        ));
+        return;
+    }
+    let contacts: Arc<[Contact]> = value
+        .get("contacts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|contact| read(Some(contact)))
+        .collect();
+
+    for raw in messages.into_iter().flatten() {
+        events.push(decode_message(metadata.clone(), Arc::clone(&contacts), raw));
+    }
+    for raw in statuses.into_iter().flatten() {
+        events.push(decode_status(
+            object,
+            metadata.clone(),
+            Arc::clone(&contacts),
+            raw,
+        ));
+    }
+
+    if value.get("messages").is_some() && messages.is_none()
+        || value.get("statuses").is_some() && statuses.is_none()
+        || messages.into_iter().flatten().next().is_none()
+            && statuses.into_iter().flatten().next().is_none()
+    {
+        events.push(unknown(
+            object.to_owned(),
+            Some("messages".to_owned()),
+            metadata,
+            change.clone(),
+        ));
+    }
+}
+
+fn decode_message(
+    metadata: WebhookMetadata,
+    contacts: Arc<[Contact]>,
+    raw: &Value,
+) -> WebhookEvent {
+    let message_type = raw.get("type").and_then(Value::as_str);
+    if message_type == Some("text")
+        && raw.get("group_id").is_none()
+        && let Some(message) = read::<IncomingMessage>(Some(raw))
+        && (message.from.is_some()
+            || message.from_user_id.is_some()
+            || message.from_parent_user_id.is_some())
+    {
+        return WebhookEvent::Received(MessageReceived {
+            metadata,
+            contacts,
+            message,
+        });
+    }
+    WebhookEvent::UnknownMessage(UnknownMessageReceived {
+        metadata,
+        contacts,
+        message_type: message_type.map(str::to_owned),
+        raw: raw.clone(),
+    })
+}
+
+fn decode_status(
+    object: &str,
+    metadata: WebhookMetadata,
+    contacts: Arc<[Contact]>,
+    raw: &Value,
+) -> WebhookEvent {
+    if let Some(status) = read::<StatusUpdate>(Some(raw)) {
+        match raw.get("status").and_then(Value::as_str) {
+            Some("sent") => {
+                return WebhookEvent::Sent(MessageSent {
+                    metadata,
+                    contacts,
+                    status,
+                });
+            }
+            Some("delivered") => {
+                return WebhookEvent::Delivered(MessageDelivered {
+                    metadata,
+                    contacts,
+                    status,
+                });
+            }
+            Some("read") => {
+                return WebhookEvent::Read(MessageRead {
+                    metadata,
+                    contacts,
+                    status,
+                });
+            }
+            Some("failed") => {
+                return WebhookEvent::Failed(MessageFailed {
+                    metadata,
+                    contacts,
+                    status,
+                });
+            }
+            _ => {}
+        }
+    }
+    unknown(
+        object.to_owned(),
+        Some("messages".to_owned()),
+        metadata,
+        raw.clone(),
+    )
+}
