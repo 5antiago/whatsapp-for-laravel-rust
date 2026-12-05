@@ -1,0 +1,5 @@
+{
+  "name": "WhatsApp for Laravel Rust",
+  "install": "[ ! -d '/agent/repos/whatsapp-for-laravel-rust' ] || cd '/agent/repos/whatsapp-for-laravel-rust' || exit $?\nbash .cursor/install.sh",
+  "start": "[ ! -d '/agent/repos/whatsapp-for-laravel-rust' ] || cd '/agent/repos/whatsapp-for-laravel-rust' || exit $?\nbash .cursor/start.sh"
+}
