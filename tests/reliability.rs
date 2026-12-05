@@ -373,3 +373,62 @@ async fn a_recovered_worker_completion_survives_a_stale_worker_failure() {
         1
     );
 }
+
+#[laravel::test]
+async fn terminal_failures_are_redacted_and_require_explicit_retry() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&calls);
+    let app = application(WebhookProcessingMode::Durable)
+        .with_config(|config, _| {
+            config
+                .section_mut::<WhatsAppReliabilityConfig>()
+                .max_attempts = 1;
+        })
+        .with_events(move |events, _| {
+            events.listen(move |_: Event<MessageReceived>| {
+                let attempts = Arc::clone(&attempts);
+                async move {
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err(laravel::abort_with(500, TEXT));
+                    }
+                    Ok(())
+                }
+            });
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    install_queue_tables(&app).await;
+
+    let body = envelope(&[entry("100", &[message("wamid.failed")])]);
+    signed_request(&app, &body).await.assert_ok();
+    work(&app).await;
+    app.command("whatsapp:inbox:failed")
+        .await
+        .assert_successful()
+        .assert_output_contains("code=dispatch_failed")
+        .assert_output_doesnt_contain(TEXT)
+        .assert_output_doesnt_contain(APP_SECRET);
+    app.command("whatsapp:inbox:recover")
+        .await
+        .assert_successful()
+        .assert_output_contains("Submitted 0.");
+
+    let id = count(&app, "SELECT id FROM whatsapp_inbox WHERE state = 'failed'").await;
+    app.command(&format!("whatsapp:inbox:retry {id}"))
+        .await
+        .assert_failed();
+    app.command(&format!("whatsapp:inbox:retry {id} --force"))
+        .await
+        .assert_successful();
+    work(&app).await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        count(
+            &app,
+            "SELECT id FROM whatsapp_inbox WHERE state = 'processed'"
+        )
+        .await,
+        id
+    );
+}
