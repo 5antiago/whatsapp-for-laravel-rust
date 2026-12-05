@@ -1,5 +1,6 @@
 #![cfg(feature = "durable-inbox")]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests, TestResponse};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use tokio::sync::Notify;
 
 use whatsapp_for_laravel_rust::events::MessageReceived;
 use whatsapp_for_laravel_rust::{
@@ -304,4 +306,70 @@ async fn queued_ingress_waits_for_native_queue_acceptance() {
     );
     work(&app).await;
     assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+}
+
+#[laravel::test]
+async fn a_recovered_worker_completion_survives_a_stale_worker_failure() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let claimed = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let app = application(WebhookProcessingMode::Durable)
+        .with_events({
+            let calls = Arc::clone(&calls);
+            let claimed = Arc::clone(&claimed);
+            let resume = Arc::clone(&resume);
+            move |events, _| {
+                events.listen(move |_: Event<MessageReceived>| {
+                    let calls = Arc::clone(&calls);
+                    let claimed = Arc::clone(&claimed);
+                    let resume = Arc::clone(&resume);
+                    async move {
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            claimed.notify_one();
+                            resume.notified().await;
+                            return Err(laravel::abort_with(500, "private listener error"));
+                        }
+                        Ok(())
+                    }
+                });
+            }
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    install_queue_tables(&app).await;
+    let body = envelope(&[entry("100", &[message("wamid.abandoned")])]);
+    signed_request(&app, &body).await.assert_ok();
+
+    tokio::join!(work(&app), async {
+        tokio::time::timeout(Duration::from_secs(5), claimed.notified())
+            .await
+            .expect("first worker should enter the listener");
+
+        app.scope(async || {
+            let expired = db::default_connection()
+                .unwrap()
+                .query("UPDATE whatsapp_inbox SET ready_at = 0, dispatch_at = 0 WHERE state = 'processing'")
+                .update()
+                .await
+                .unwrap();
+            assert_eq!(expired, 1);
+        })
+        .await;
+        app.command("whatsapp:inbox:recover")
+            .await
+            .assert_successful()
+            .assert_output_contains("Submitted 1.");
+        work(&app).await;
+        resume.notify_one();
+    });
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE state = 'processed' AND attempts = 2"
+        )
+        .await,
+        1
+    );
 }
