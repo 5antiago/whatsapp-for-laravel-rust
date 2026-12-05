@@ -1,0 +1,307 @@
+#![cfg(feature = "durable-inbox")]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hmac::{Hmac, KeyInit, Mac};
+use laravel::Application;
+use laravel::config::Env;
+use laravel::config::database::ConnectionConfig;
+use laravel::config::queue::DatabaseQueue;
+use laravel::db;
+use laravel::event::Event;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests, TestResponse};
+use serde_json::{Value, json};
+use sha2::Sha256;
+
+use whatsapp_for_laravel_rust::events::MessageReceived;
+use whatsapp_for_laravel_rust::{
+    WebhookProcessingMode, WhatsAppReliabilityConfig, WhatsAppServiceProvider,
+};
+
+const APP_SECRET: &str = "fictional-inbox-secret";
+const TEXT: &str = "private inbound content";
+const PATH: &str = "/meta/callback";
+
+mod queue_tables {
+    laravel::queue::tables!();
+}
+
+fn application(mode: WebhookProcessingMode) -> ApplicationBuilder {
+    Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_ENV", "testing"),
+            ("CACHE_STORE", "memory"),
+            ("WHATSAPP_WEBHOOK_ENABLED", "true"),
+            ("WHATSAPP_WEBHOOK_PATH", PATH),
+            ("WHATSAPP_APP_SECRET", APP_SECRET),
+            ("WHATSAPP_VERIFY_TOKEN", "fictional-inbox-verify-token"),
+        ]))
+        .with_providers(|providers| {
+            providers.add(WhatsAppServiceProvider);
+        })
+        .with_config(move |config, _| {
+            let mut database = ConnectionConfig::new("sqlite::memory:");
+            database.max_connections = 1;
+            database.idle_timeout = None;
+            database.max_lifetime = None;
+            config.database.default = "inbox-db".into();
+            config.database.add_connection("inbox-db", database);
+            config.queue.default = "inbox-jobs".into();
+            config
+                .queue
+                .add_connection("inbox-jobs", DatabaseQueue::new());
+            let mut reliability = WhatsAppReliabilityConfig::default().with_processing(mode);
+            reliability.application_scope = Some("test-application".into());
+            reliability.database_connection = Some("inbox-db".into());
+            reliability.queue_connection = Some("inbox-jobs".into());
+            reliability.queue_name = "whatsapp-inbound".into();
+            config.set(reliability);
+        })
+}
+
+fn message(id: &str) -> Value {
+    json!({
+        "id": id,
+        "from": "16505551234",
+        "timestamp": "1758254144",
+        "type": "text",
+        "text": {"body": TEXT}
+    })
+}
+
+fn entry(account: &str, messages: &[Value]) -> Value {
+    json!({
+        "id": account,
+        "changes": [{
+            "field": "messages",
+            "value": {
+                "metadata": {"phone_number_id": "106540352242922"},
+                "messages": messages
+            }
+        }]
+    })
+}
+
+fn envelope(entries: &[Value]) -> String {
+    json!({"object": "whatsapp_business_account", "entry": entries}).to_string()
+}
+
+fn signature(body: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(APP_SECRET.as_bytes()).unwrap();
+    mac.update(body.as_bytes());
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+async fn signed_request(app: &Application, body: &str) -> TestResponse {
+    app.post(PATH)
+        .header("content-type", "application/json")
+        .header("x-hub-signature-256", signature(body))
+        .body(body.to_owned())
+        .await
+}
+
+async fn install_queue_tables(app: &Application) {
+    app.scope(async || {
+        db::transaction(async |tx| queue_tables::migrate(tx).await)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+async fn count(app: &Application, sql: &'static str) -> i64 {
+    app.scope(async || {
+        db::default_connection()
+            .unwrap()
+            .query(sql)
+            .scalar()
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await
+}
+
+async fn work(app: &Application) {
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        app.command("queue:work inbox-jobs --queue=whatsapp-inbound --stop-when-empty"),
+    )
+    .await
+    .expect("Laravel worker should drain the test queue")
+    .assert_successful();
+}
+
+#[laravel::test]
+async fn durable_ingress_accepts_new_events_in_a_concurrent_replay() {
+    let app = application(WebhookProcessingMode::Durable).create();
+    app.command("migrate --force").await.assert_successful();
+    install_queue_tables(&app).await;
+
+    let body = envelope(&[entry("100", &[message("wamid.first")])]);
+    app.post(PATH)
+        .header("x-hub-signature-256", signature(&body))
+        .body(body.replace(TEXT, "different signed bytes"))
+        .await
+        .assert_status(401);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM whatsapp_inbox").await, 0);
+
+    signed_request(&app, &body).await.assert_ok();
+    let mut multiple_changes = entry("100", &[message("wamid.first"), message("wamid.new")]);
+    multiple_changes["changes"][0]["value"]["statuses"] = json!([
+        {"id": "wamid.out", "status": "sent", "timestamp": "1758254148"},
+        {"id": "wamid.out", "status": "delivered", "timestamp": "1758254148"}
+    ]);
+    multiple_changes["changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field": "future_account_update", "value": {"future": true}}));
+    let mixed = envelope(&[multiple_changes, entry("200", &[message("wamid.first")])]);
+    let (first, second) = tokio::join!(signed_request(&app, &mixed), signed_request(&app, &mixed));
+    first.assert_ok();
+    second.assert_ok();
+
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM whatsapp_inbox").await, 6);
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM jobs WHERE queue = 'whatsapp-inbound'"
+        )
+        .await,
+        6
+    );
+}
+
+#[laravel::test]
+async fn durable_ingress_does_not_acknowledge_when_the_inbox_is_unavailable() {
+    let app = application(WebhookProcessingMode::Durable).create();
+    install_queue_tables(&app).await;
+    let body = envelope(&[entry("100", &[message("wamid.unstored")])]);
+
+    signed_request(&app, &body).await.assert_status(500);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+
+    app.command("migrate --force").await.assert_successful();
+    signed_request(&app, &body).await.assert_ok();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM whatsapp_inbox").await, 1);
+}
+
+#[laravel::test]
+async fn native_worker_recovers_a_committed_webhook_after_queue_failure() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let events_seen = Arc::clone(&received);
+    let app = application(WebhookProcessingMode::Durable)
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<MessageReceived>| {
+                let events_seen = Arc::clone(&events_seen);
+                async move {
+                    events_seen.lock().unwrap().push(event.idempotency_key());
+                }
+            });
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+
+    let body = envelope(&[entry("100", &[message("wamid.recover")])]);
+    signed_request(&app, &body).await.assert_ok();
+    signed_request(&app, &body).await.assert_ok();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM whatsapp_inbox").await, 1);
+    assert!(received.lock().unwrap().is_empty());
+
+    install_queue_tables(&app).await;
+    app.command("whatsapp:inbox:recover")
+        .await
+        .assert_successful()
+        .assert_output_contains("Submitted 1.");
+    app.command("whatsapp:inbox:recover")
+        .await
+        .assert_successful()
+        .assert_output_contains("Submitted 0.");
+
+    let payload: String = app
+        .scope(async || {
+            db::default_connection()
+                .unwrap()
+                .query("SELECT payload FROM jobs")
+                .scalar()
+                .await
+                .unwrap()
+                .unwrap()
+        })
+        .await;
+    assert!(!payload.contains(TEXT));
+    assert!(!payload.contains(APP_SECRET));
+
+    work(&app).await;
+    let keys = received.lock().unwrap().clone();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0].starts_with("v1:"));
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+    app.command("whatsapp:inbox:stats")
+        .await
+        .assert_successful()
+        .assert_output_contains("processed count=1");
+
+    signed_request(&app, &body).await.assert_ok();
+    work(&app).await;
+    assert_eq!(*received.lock().unwrap(), keys);
+
+    app.scope(async || {
+        db::default_connection()
+            .unwrap()
+            .query("UPDATE whatsapp_inbox SET terminal_at = unixepoch('now', '-8 days')")
+            .update()
+            .await
+            .unwrap();
+    })
+    .await;
+    app.command("whatsapp:inbox:prune")
+        .await
+        .assert_successful()
+        .assert_output_contains("Dry run");
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE payload IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    app.command("whatsapp:inbox:prune --force")
+        .await
+        .assert_successful();
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE payload IS NULL"
+        )
+        .await,
+        1
+    );
+
+    signed_request(&app, &body).await.assert_ok();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+}
+
+#[laravel::test]
+async fn queued_ingress_waits_for_native_queue_acceptance() {
+    let app = application(WebhookProcessingMode::Queued).create();
+    let body = envelope(&[entry("100", &[message("wamid.queued")])]);
+
+    signed_request(&app, &body).await.assert_status(500);
+
+    install_queue_tables(&app).await;
+    signed_request(&app, &body).await.assert_ok();
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM jobs WHERE queue = 'whatsapp-inbound'"
+        )
+        .await,
+        1
+    );
+    work(&app).await;
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+}
