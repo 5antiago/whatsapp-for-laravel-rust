@@ -28,7 +28,15 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        features: ["", "--all-features", "--no-default-features", "--no-default-features --features testing"]
+        features:
+          - ""
+          - "--all-features"
+          - "--no-default-features"
+          - "--no-default-features --features testing"
+          - "--no-default-features --features media"
+          - "--no-default-features --features media,testing"
+          - "--no-default-features --features webhooks"
+          - "--no-default-features --features webhooks,testing"
     steps:
       - uses: actions/checkout@v6
       - run: rustup toolchain install 1.99.0 --profile minimal

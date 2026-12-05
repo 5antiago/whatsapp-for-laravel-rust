@@ -2,7 +2,7 @@
 
 An expressive, type-safe, and Laravel-native integration for the WhatsApp Cloud API. Built for Rust, designed for Laravel.
 
-Version 0.1 supports Laravel Rust 0.2 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Meta's version guide identifies v27.0 as current, and its lifecycle table lists v21.0 through v26.0 as active as of December 2026. Check both when choosing and upgrading the version. Scoped user IDs depend on Meta's rollout and account capabilities. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
+Version 0.2 supports Laravel Rust 0.2 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
 
 ## Install and register
 
@@ -41,6 +41,45 @@ let app = Application::configure()
 | `WHATSAPP_VERIFY_TOKEN` | A random token you choose for subscription verification. Required when webhooks are enabled. |
 
 Laravel reads the values into the `WhatsAppConfig` section. Override values with `config.section_mut::<WhatsAppConfig>()` in `with_config`. With webhook-only deployments, leave the token, phone number ID, and Graph version unset. Boot validates settings without contacting Meta. [Meta Cloud API setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started/)
+
+### Configure multiple business numbers
+
+Set `WhatsAppConnectionsConfig` in the application builder. Store each token in your application's secret store or environment. Each connection can set its own Graph version, timeout, and optional business account ID.
+
+```rust
+use laravel::Application;
+use whatsapp_for_laravel_rust::{
+    ConnectionConfig, Message, WhatsAppConnectionsConfig, WhatsAppServiceProvider, whatsapp,
+};
+
+let app = Application::configure()
+    .with_providers(|providers| {
+        providers.add(WhatsAppServiceProvider);
+    })
+    .with_config(|config, env| {
+        let sales: String = env.get("SALES_WHATSAPP_TOKEN").expect("configure sales token");
+        let support: String = env.get("SUPPORT_WHATSAPP_TOKEN").expect("configure support token");
+        config.set(
+            WhatsAppConnectionsConfig::new()
+                .with_connection("sales", ConnectionConfig::new(sales, "100001", "v27.0"))
+                .with_connection(
+                    "support",
+                    ConnectionConfig::new(support, "100002", "v27.0").business_account_id("200001"),
+                )
+                .with_default("sales"),
+        );
+    });
+
+async fn send_support_update(customer: &str) -> laravel::Result<()> {
+    let support = whatsapp().await?.connection("support")?;
+    support.to(customer).send(Message::text("How can we help?")).await?;
+    Ok(())
+}
+```
+
+Replace the example phone and business account IDs with your Meta IDs. Named settings supply outbound configuration when present. Otherwise, the legacy environment variables configure the connection named `default`. With named settings, select a default explicitly or name one connection `default`. Boot rejects duplicate names, duplicate phone number IDs, and missing defaults. Look up clients by name or phone number with `whatsapp_connections().await?` or `Inject<WhatsAppConnections>`.
+
+The built-in webhook routes accept multiple phone numbers under one Meta app and one signing secret. For separate Meta apps, supply dedicated routes and specify each route's secret in trusted application configuration before verifying the raw payload. See [custom intake](#acknowledgement-and-duplicates).
 
 ## Send text, templates, and replies
 
@@ -82,7 +121,109 @@ let template = Message::template("shipping_update", "en_US")
     .button(0, ButtonParameter::Url("ORD-1024".into()));
 ```
 
-Meta validates the approved name and language, placeholder layout, button subtype and index, media eligibility, and account limits. The package checks local fields and supported shapes before sending. During the 24-hour customer service window you can send free-form text. Outside that window, use a pre-approved template. Observe consent and opt-out rules. Some authentication templates require a phone address even when a scoped user ID exists. [Service messages](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages) · [Template fundamentals](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview) · [Business Messaging Policy](https://business.whatsapp.com/policy)
+Meta validates the approved name and language, placeholder layout, button subtype and index, media eligibility, and account limits. The package checks local fields and supported shapes before sending. Use free-form and interactive service messages during the 24-hour customer service window after the user's last message. Outside that window, use a pre-approved template. Observe consent and opt-out rules. Some authentication templates require a phone address even when a scoped user ID exists. [Service messages](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages) · [Template fundamentals](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview) · [Business Messaging Policy](https://business.whatsapp.com/policy)
+
+## Send rich messages
+
+Use a typed media ID or a public URL Meta can fetch. Image, video, and document builders accept captions. Documents also accept a filename. Audio supports `.voice(true)` on Graph versions with voice message support. Use mono Ogg Opus for voice. Sticker messages accept static or animated WebP.
+
+```rust,no_run
+use whatsapp_for_laravel_rust::{Contact, Message, WhatsAppClient};
+
+async fn send_details(client: &WhatsAppClient, customer: &str) -> laravel::Result<()> {
+    client.to(customer)
+        .send(Message::image_url("https://example.com/product.jpg").caption("Your order is ready"))
+        .await?;
+    client.to(customer)
+        .send(Message::location(-31.5375, -68.5364).name("Main office").address("San Juan, Argentina"))
+        .await?;
+    let contact = Contact::new("Customer Support")
+        .phone("+5492641234567")
+        .email("support@example.com");
+    client.to(customer).send(Message::contacts([contact])).await?;
+    Ok(())
+}
+```
+
+Use a typed `MessageId` for a reaction. Meta can reject deleted messages, other reactions, messages from a different chat, and messages older than 30 days. Removal uses an explicit operation. [Meta reaction messages](https://www.postman.com/meta/whatsapp-business-platform/request/st3lkd6/send-reply-with-reaction-message)
+
+```rust,no_run
+use whatsapp_for_laravel_rust::{Message, MessageId, WhatsAppClient};
+
+async fn update_reaction(
+    client: &WhatsAppClient,
+    customer: &str,
+    target: MessageId,
+    remove: bool,
+) -> laravel::Result<()> {
+    let reaction = if remove {
+        Message::remove_reaction(target)
+    } else {
+        Message::reaction(target, "👍")
+    };
+    client.to(customer).send(reaction).await?;
+    Ok(())
+}
+```
+
+### Send buttons, lists, and location requests
+
+Reply buttons support one to three choices and an optional text, image, video, or document header. Lists support up to ten rows across all sections and an optional text header. Both accept a footer. Button and row IDs must be unique within their message. [Reply buttons](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-reply-buttons-messages/) · [List messages](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-list-messages/)
+
+```rust,no_run
+use whatsapp_for_laravel_rust::{ListSection, Message, WhatsAppClient};
+
+async fn send_menu(client: &WhatsAppClient, customer: &str) -> laravel::Result<()> {
+    let buttons = Message::buttons("What would you like to do?")
+        .header("Customer support")
+        .button("orders", "My orders")
+        .button("support", "Get support");
+    client.to(customer).send(buttons).await?;
+
+    let list = Message::list("Which category?", "View categories")
+        .section(ListSection::new("Electronics")
+            .row("phones", "Phones", "Browse smartphones")
+            .row_without_description("computers", "Computers"));
+    client.to(customer).send(list).await?;
+
+    client.to(customer)
+        .send(Message::request_location("Please share your delivery location."))
+        .await?;
+    Ok(())
+}
+```
+
+## Upload and download media
+
+```rust,no_run
+use whatsapp_for_laravel_rust::{Message, WhatsAppClient};
+
+async fn send_invoice(client: &WhatsAppClient, customer: &str) -> laravel::Result<()> {
+    let upload = client.media().upload_file("invoice.pdf").await?;
+    client.to(customer)
+        .send(Message::document(upload.id).filename("invoice.pdf").caption("Your invoice"))
+        .await?;
+    Ok(())
+}
+```
+
+Use `upload_bytes(bytes, filename, mime)` for data already in memory. Files stream asynchronously from a regular local file. Keep the source file stable until the request finishes. Relative paths use the process working directory. Laravel Rust 0.2 accepts file paths and in-memory attachments for multipart requests. Arbitrary readers have no native multipart adapter, and the application HTTP fake snapshots attached files in memory.
+
+| Media | Formats | Upload limit |
+| --- | --- | --- |
+| Image | JPEG, PNG, static WebP | 5 MiB |
+| Audio | AAC, AMR, MP3, M4A, mono Ogg Opus | 16 MiB |
+| Video | MP4 and 3GPP with H.264 video and up to one AAC audio stream | 16 MiB |
+| Document | Plain text, PDF, and Microsoft Word, Excel, and PowerPoint formats | 100 MiB |
+| Sticker | Static and animated WebP | 100 KiB static, 500 KiB animated |
+
+Use `upload_sticker_file` or `upload_sticker_bytes` to apply the sticker limits. For Ogg Opus bytes, pass `audio/ogg; codecs=opus`. The package checks MIME, byte limits, and the WebP container header for sticker size classification. Meta validates codecs, image dimensions, and media contents. [Meta supported media types](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media#supported-media-types)
+
+`retrieve(&id)` returns metadata and a URL that expires after five minutes. Prefer `download(&id)` for bytes in memory or `download_to(&id, path)` to stream to a new file. Both resolve a fresh URL, authenticate the content request, and refresh the URL once after a content HTTP 404. They check available length and SHA-256 metadata and enforce the byte limit throughout the transfer. Use `.with_download_limit(bytes)` to change the default 100 MiB limit.
+
+The production content destination is the HTTPS WhatsApp attachments endpoint at `lookaside.fbsbx.com`. Redirects are rejected. An explicit HTTP loopback Graph endpoint can serve content from its own origin for local tests. Keep temporary URLs and downloaded bytes out of logs. Choose destination filenames yourself in a directory the application controls. File downloads publish the verified file without replacing existing files. Treat media contents as untrusted. [Meta media API](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media)
+
+Metadata retrieval and `delete(&id)` include the client's phone number ID, so Meta checks ownership. Media IDs from uploads, metadata, and verified webhooks retain their owning phone in memory. The client rejects a known mismatch when sending or managing media. When persisting a media ID, store its owner separately and select that connection before reusing the ID string. Deleting a media resource leaves previously sent messages in recipients' chats. Meta documents a 30-day retention period for uploads and seven days of availability for media IDs from webhooks. [Media ID availability](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media#get-media-id)
 
 ### Use tenant credentials
 
@@ -133,7 +274,43 @@ let app = laravel::Application::configure().with_events(|events, _| {
 });
 ```
 
-`event.reply(&client)` checks the receiving business phone number before selecting the reply address. If several numbers receive webhooks, resolve the client using `event.metadata.phone_number_id`. Unknown events preserve raw JSON for explicit application handling. Treat it as customer data. [Laravel Rust events](https://laravel.com/rust/docs/events)
+`MessageReceived` covers text, media references, locations, contact cards, reactions, interactive selections, and template quick replies. Incoming media references require a separate download. Use `event.connection(&connections)` to select by the verified event's phone number and check the business account ID when one is configured. `event.reply(&client)` validates the same IDs before building a contextual reply.
+
+```rust,no_run
+use std::path::Path;
+use whatsapp_for_laravel_rust::{Message, WhatsAppConnections};
+use whatsapp_for_laravel_rust::events::{InteractiveReply, MessageReceived};
+
+async fn receive(
+    event: &MessageReceived,
+    connections: &WhatsAppConnections,
+    audio_destination: &Path,
+) -> laravel::Result<()> {
+    let client = event.connection(connections)?;
+    if let Some(audio) = event.message.audio() {
+        // Choose a new path in a trusted directory for each message.
+        client.media().with_download_limit(16 * 1024 * 1024)
+            .download_to(&audio.media.id, audio_destination)
+            .await?;
+    }
+    match event.message.interactive_reply() {
+        Some(InteractiveReply::Button(reply)) if reply.id == "support" => {
+            event.reply(&client)?.send(Message::text("How can we help?")).await?;
+        }
+        Some(InteractiveReply::List(reply)) if reply.id == "phones" => {
+            event.reply(&client)?.send(Message::text("Tell us which phone interests you.")).await?;
+        }
+        _ => {}
+    }
+    if let Some(location) = event.message.location() {
+        // Use coordinates only for the purpose for which the sender shared them.
+        let _coordinates = (location.latitude, location.longitude);
+    }
+    Ok(())
+}
+```
+
+Selections carry untrusted IDs. Before acting on them, authenticate and authorize the sender in your application and validate the ID against the expected choices. Use `original_message_id()` for reply context and `template_quick_reply()` for template button payloads. Recognized messages expose `raw()` for unmodeled fields. Unknown or malformed items preserve raw JSON in their existing unknown events. Treat these payloads and shared contacts as customer data. [Laravel Rust events](https://laravel.com/rust/docs/events)
 
 ### Acknowledgement and duplicates
 
@@ -149,11 +326,11 @@ Copy `.env.example` to `.env`. Set the Meta values, enable webhooks, and run the
 cargo run --example chatbot
 ```
 
-The example listens for incoming text and sends a contextual reply. Configure the callback as described above. Use a dedicated Meta test phone number and a test recipient. The example exposes `GET /up` for a local health check.
+The support bot shows a two-button menu, sends a support-hours document, requests a delivery location, reacts to a shared location, and acknowledges downloaded audio. It selects the connection for each incoming event. Use a dedicated Meta test phone number and test recipient. The example exposes `GET /up` for a local health check.
 
 ## Handle errors
 
-Branch on `Error` or use `is_authentication_failure`, `is_authorization_failure`, and `is_rate_limited`. For a response error, `meta_error()` exposes the HTTP status, Graph code and subcode, details, trace identifier, and `Retry-After` header when present. Default formatting omits remote free-form text. Treat fields that you access explicitly as sensitive data.
+Branch on `Error` or use `is_authentication_failure`, `is_authorization_failure`, and `is_rate_limited`. `Error::Media` identifies the operation that failed. For a response error, `meta_error()` exposes the HTTP status, Graph code and subcode, details, trace identifier, and `Retry-After` header when present. Default formatting omits remote free-form text. Treat fields that you access explicitly as sensitive data.
 
 `is_outcome_unknown()` flags network failures, timeouts, inconclusive success bodies, and server errors. The transport disables retries and redirects. A rate limit or timeout provides no guarantee that repeating a send is safe.
 
@@ -167,26 +344,40 @@ use whatsapp_for_laravel_rust::{Message, testing, whatsapp};
 async fn exercise_test_scope() -> laravel::Result<()> {
     let fake = testing::fake();
     fake.assert_nothing_sent();
-    whatsapp().await?.to("5492641234567")
+    let client = whatsapp().await?;
+    client.to("5492641234567")
         .send(Message::template("order_confirmed", "es_AR"))
         .await?;
+    let media = client.media();
+    let image = media.upload_bytes(vec![1, 2, 3], "order.jpg", "image/jpeg").await?;
+    client.to("5492641234567").send(Message::image(&image.id)).await?;
     fake.assert_sent_to("5492641234567", |message| message.is_template("order_confirmed"));
+    fake.assert_sent_to("5492641234567", |message| message.is_image());
+    fake.assert_media_uploaded(|upload| upload.filename() == "order.jpg");
+    assert_eq!(media.download(&image.id).await?.bytes.as_ref(), &[1, 2, 3]);
     fake.assert_sent_template("order_confirmed");
-    fake.assert_sent_count(1);
+    fake.assert_sent_count(2);
     Ok(())
 }
 ```
 
-Use Laravel's `http::client::fake()` directly to stub failures, custom endpoints, or arbitrary responses. Package tests use fresh application scopes and loopback servers. [Laravel Rust HTTP fakes](https://laravel.com/rust/docs/http-client#testing)
+Use `fake.assert_sent_on_connection("sales", predicate).await` for named sends. The built-in fake stores uploads within its application and enforces phone ownership for retrieval and deletion. Use `testing::fake_with` or Laravel's `http::client::fake()` to provide structured error responses or custom endpoints. Package tests use fresh application scopes and loopback servers. [Laravel Rust HTTP fakes](https://laravel.com/rust/docs/http-client#testing)
 
 ## Cargo features and limits
 
 | Feature | Behavior |
 | --- | --- |
+| `media` | Enabled by default. Adds binary transfer, checksum verification, and file publication. |
 | `webhooks` | Enabled by default. Adds verification, decoding, routes, and native events. |
 | `testing` | Adds application-scoped WhatsApp fakes and message assertions. |
 
-Use `--no-default-features` for outbound messaging alone. Version 0.1 has one default connection and supports explicit clients for other phones and portfolios. Template media headers can use existing media. Group messages and unsupported inbound formats surface as unknown events. See the [roadmap](docs/roadmap.md) for rich messaging, named connections, and durable processing.
+Use `--no-default-features` for outbound messaging alone. Rich message models, URL-based sends, sends using existing media IDs, and named connections are available with every feature combination. Enable `media` for file and binary operations. Group messages and unsupported inbound formats surface as unknown events. See the [roadmap](docs/roadmap.md) for upcoming work.
+
+## Upgrade from 0.1
+
+Keep your existing environment variables, provider registration, message sends, and standalone client construction. The default feature set now includes media transfers. For the previous feature footprint, use `default-features = false, features = ["webhooks"]`.
+
+Text listeners now also receive other supported message types through `MessageReceived`. Filter with `event.message.as_text()` when a listener only handles text. The original `text()` method still returns `&str` and yields an empty string for other types. If a reply client sets `business_account_id`, the webhook must include the matching entry ID. Previously, replies checked only the phone number.
 
 ## Contribute
 

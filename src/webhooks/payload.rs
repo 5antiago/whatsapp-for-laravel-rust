@@ -13,7 +13,7 @@ use crate::{BusinessAccountId, Error, PhoneNumberId};
 /// An event decoded from an authenticated webhook.
 #[non_exhaustive]
 pub enum WebhookEvent {
-    /// An incoming individual text message.
+    /// A supported incoming individual message.
     Received(MessageReceived),
     /// An outgoing message sent by Meta.
     Sent(MessageSent),
@@ -214,13 +214,14 @@ fn decode_message(
     raw: &Value,
 ) -> WebhookEvent {
     let message_type = raw.get("type").and_then(Value::as_str);
-    if message_type == Some("text")
+    if message_type.is_some()
         && raw.get("group_id").is_none()
-        && let Some(message) = read::<IncomingMessage>(Some(raw))
-        && (message.from.is_some()
-            || message.from_user_id.is_some()
-            || message.from_parent_user_id.is_some())
+        && let Ok(mut message) = IncomingMessage::from_raw(raw.clone())
+        && message.sender().is_some()
     {
+        if let Some(phone) = &metadata.phone_number_id {
+            message.bind_media(phone);
+        }
         return WebhookEvent::Received(MessageReceived {
             metadata,
             contacts,

@@ -8,12 +8,11 @@ use laravel::time::ExactDuration;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::connection::Connection;
-use crate::error::{FailureEnvelope, redact, redact_value};
 use crate::messages::{Address, ReadRequest, ReplyContext, SendRequest};
 use crate::types::{recipient_number, scoped_user_id};
 use crate::{
-    BusinessAccountId, ConnectionConfig, Error, Message, MessageId, MetaError, PhoneNumberId,
-    ReadResponse, SendResponse, WhatsAppId,
+    BusinessAccountId, ConnectionConfig, Error, Message, MessageId, PhoneNumberId, ReadResponse,
+    SendResponse, WhatsAppConnections, WhatsAppId,
 };
 
 /// A cloneable client for one authenticated WhatsApp Cloud API connection.
@@ -21,6 +20,36 @@ use crate::{
 pub struct WhatsAppClient {
     connection: Arc<Connection>,
     transport: Arc<Transport>,
+    member: Option<Membership>,
+}
+
+#[derive(Clone)]
+struct Membership {
+    name: Arc<str>,
+    connections: WhatsAppConnections,
+}
+
+pub(crate) struct ConfiguredClient {
+    connection: Arc<Connection>,
+    transport: Arc<Transport>,
+}
+
+impl ConfiguredClient {
+    pub(crate) fn phone_number_id(&self) -> &PhoneNumberId {
+        &self.connection.phone_number_id
+    }
+
+    pub(crate) fn member(
+        &self,
+        name: Arc<str>,
+        connections: WhatsAppConnections,
+    ) -> WhatsAppClient {
+        WhatsAppClient {
+            connection: Arc::clone(&self.connection),
+            transport: Arc::clone(&self.transport),
+            member: Some(Membership { name, connections }),
+        }
+    }
 }
 
 impl WhatsAppClient {
@@ -32,8 +61,37 @@ impl WhatsAppClient {
         Self::build(config, Context::current().is_none())
     }
 
-    pub(crate) fn configured(config: ConnectionConfig) -> Result<Self, Error> {
-        Self::build(config, false)
+    pub(crate) fn configured(config: ConnectionConfig) -> Result<ConfiguredClient, Error> {
+        let client = Self::build(config, false)?;
+        Ok(ConfiguredClient {
+            connection: client.connection,
+            transport: client.transport,
+        })
+    }
+
+    /// Returns the selected connection's name when resolved from Laravel configuration.
+    pub fn connection_name(&self) -> Option<&str> {
+        self.member.as_ref().map(|member| member.name.as_ref())
+    }
+
+    /// Selects another connection from the same Laravel application's configuration.
+    pub fn connection(&self, name: &str) -> Result<Self, Error> {
+        self.member
+            .as_ref()
+            .ok_or(Error::UnknownConnection)?
+            .connections
+            .connection(name)
+    }
+
+    /// Selects the connection for a receiving business phone number ID.
+    ///
+    /// An independently constructed client can select its own phone number.
+    pub fn for_phone_number(&self, id: &PhoneNumberId) -> Result<Self, Error> {
+        match &self.member {
+            Some(member) => member.connections.for_phone_number(id),
+            None if self.phone_number_id() == id => Ok(self.clone()),
+            None => Err(Error::UnknownPhoneNumber),
+        }
     }
 
     fn build(config: ConnectionConfig, standalone_allowed: bool) -> Result<Self, Error> {
@@ -47,6 +105,7 @@ impl WhatsAppClient {
         Ok(Self {
             connection: Arc::new(connection),
             transport: Arc::new(transport),
+            member: None,
         })
     }
 
@@ -85,34 +144,30 @@ impl WhatsAppClient {
         Ok(response)
     }
 
+    /// Opens the media interface for this connection.
+    #[cfg(feature = "media")]
+    pub fn media(&self) -> crate::media::Media<'_> {
+        crate::media::Media::new(&self.connection, &self.transport)
+    }
+
     async fn post<T: DeserializeOwned>(&self, body: &impl Serialize) -> Result<T, Error> {
         let body = serde_json::to_vec(body).map_err(|_| Error::Serialization)?;
         let response = self.transport.post(&self.connection, body).await?;
         if !(200..300).contains(&response.status) {
-            let remote = serde_json::from_slice::<FailureEnvelope>(&response.body)
-                .map(|body| body.error)
-                .unwrap_or_default();
-            let secrets = [self.connection.access_token.as_str()];
-            let redact = |value: String| redact(&value, &secrets);
-            return Err(Error::Api(Box::new(MetaError {
-                status: response.status,
-                code: remote.code,
-                subcode: remote.subcode,
-                error_type: remote.error_type.map(redact),
-                message: remote.message.map(redact),
-                details: remote.details.map(|data| redact_value(data, &secrets)),
-                trace_id: remote.trace_id.map(redact),
-                retry_after: response.retry_after.map(redact),
-                is_transient: remote.is_transient,
-            })));
+            return Err(Error::api(
+                response.status,
+                &response.body,
+                response.retry_after,
+                &[&self.connection.access_token],
+            ));
         }
 
         serde_json::from_slice(&response.body).map_err(|_| Error::Deserialization)
     }
 }
 
-struct Transport {
-    laravel: Client,
+pub(crate) struct Transport {
+    pub(crate) laravel: Client,
     standalone: Option<OnceLock<Result<reqwest::Client, ()>>>,
 }
 
@@ -124,20 +179,16 @@ struct HttpResponse {
 
 impl Transport {
     async fn post(&self, connection: &Connection, body: Vec<u8>) -> Result<HttpResponse, Error> {
-        let url = connection.endpoint.as_str();
+        let url = connection.endpoint(&[connection.phone_number_id.as_str(), "messages"]);
         if Context::current().is_some() {
             let response = self
                 .laravel
-                .post(url)
+                .post(url.as_str())
                 .token(&connection.access_token)
                 .accept_json()
                 .body(body, "application/json")
                 .await
-                .map_err(|error| match error {
-                    client::Error::Connection(error) if error.is_timeout() => Error::Timeout,
-                    client::Error::Connection(_) => Error::Network,
-                    _ => Error::Request,
-                })?;
+                .map_err(laravel_error)?;
             return Ok(HttpResponse {
                 status: response.status().as_u16(),
                 retry_after: response.header("retry-after").map(str::to_owned),
@@ -145,19 +196,8 @@ impl Transport {
             });
         }
 
-        let standalone = self
-            .standalone
-            .as_ref()
-            .ok_or(Error::ApplicationScope)?
-            .get_or_init(|| {
-                no_replay(reqwest::Client::builder())
-                    .timeout(connection.timeout)
-                    .build()
-                    .map_err(|_| ())
-            })
-            .as_ref()
-            .map_err(|_| Error::Request)?;
-        let response = standalone
+        let response = self
+            .standalone(connection)?
             .post(url)
             .bearer_auth(&connection.access_token)
             .header("accept", "application/json")
@@ -179,9 +219,31 @@ impl Transport {
             body,
         })
     }
+
+    pub(crate) fn standalone(&self, connection: &Connection) -> Result<&reqwest::Client, Error> {
+        self.standalone
+            .as_ref()
+            .ok_or(Error::ApplicationScope)?
+            .get_or_init(|| {
+                no_replay(reqwest::Client::builder())
+                    .timeout(connection.timeout)
+                    .build()
+                    .map_err(|_| ())
+            })
+            .as_ref()
+            .map_err(|_| Error::Request)
+    }
 }
 
-fn standalone_error(error: reqwest::Error) -> Error {
+pub(crate) fn laravel_error(error: client::Error) -> Error {
+    match error {
+        client::Error::Connection(error) if error.is_timeout() => Error::Timeout,
+        client::Error::Connection(_) => Error::Network,
+        _ => Error::Request,
+    }
+}
+
+pub(crate) fn standalone_error(error: reqwest::Error) -> Error {
     if error.is_timeout() {
         Error::Timeout
     } else if error.is_builder() {
@@ -225,7 +287,7 @@ impl Recipient {
     /// automatically retried.
     pub async fn send(self, message: impl Into<Message>) -> Result<SendResponse, Error> {
         let message = message.into();
-        message.validate()?;
+        message.validate(self.client.phone_number_id())?;
         let recipient = WhatsAppId::new(self.recipient)?;
         let address = if recipient_number(recipient.as_str()) {
             Address::To(&recipient)

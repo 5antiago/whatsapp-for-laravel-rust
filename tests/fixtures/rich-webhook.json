@@ -1,0 +1,162 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "102290129340398",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550783881",
+              "phone_number_id": "106540352242922"
+            },
+            "contacts": [
+              { "profile": { "name": "Pablo M." }, "wa_id": "16505551234" }
+            ],
+            "messages": [
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-image",
+                "timestamp": "1714510003",
+                "type": "image",
+                "context": { "forwarded": true, "frequently_forwarded": true },
+                "image": {
+                  "id": "2754859441498128",
+                  "mime_type": "image/jpeg",
+                  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "caption": "Package label",
+                  "future_field": true
+                }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-video",
+                "timestamp": "1714510004",
+                "type": "video",
+                "video": { "id": "2754859441498129", "mime_type": "video/mp4", "caption": "Delivery instructions" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-audio",
+                "timestamp": "1714510005",
+                "type": "audio",
+                "audio": { "id": "2754859441498130", "mime_type": "audio/ogg", "voice": true }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-document",
+                "timestamp": "1714510006",
+                "type": "document",
+                "document": { "id": "2754859441498131", "mime_type": "application/pdf", "filename": "receipt.pdf", "caption": "Receipt" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-sticker",
+                "timestamp": "1714510007",
+                "type": "sticker",
+                "sticker": { "id": "2754859441498132", "mime_type": "image/webp", "animated": true }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-location",
+                "timestamp": "1714510008",
+                "type": "location",
+                "location": { "latitude": -31.5375, "longitude": -68.5364, "name": "Main office", "address": "San Juan, Argentina", "url": "https://example.com/office" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-contacts",
+                "timestamp": "1714510009",
+                "type": "contacts",
+                "contacts": [
+                  {
+                    "name": { "formatted_name": "Alex Example", "first_name": "Alex", "last_name": "Example" },
+                    "birthday": "1990-02-03",
+                    "addresses": [{ "city": "San Juan", "country_code": "AR", "type": "WORK" }],
+                    "org": { "company": "Example Company", "title": "Dispatcher" },
+                    "phones": [{ "phone": "+5492641234567", "type": "WORK" }],
+                    "emails": [{ "email": "alex@example.com", "type": "WORK" }],
+                    "urls": [{ "url": "https://example.com/alex", "type": "WORK" }]
+                  },
+                  { "phones": [{ "wa_id": "5492641234568" }] }
+                ]
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-reaction",
+                "timestamp": "1714510010",
+                "type": "reaction",
+                "reaction": { "message_id": "wamid.target", "emoji": "👍🏽" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-removal",
+                "timestamp": "1714510011",
+                "type": "reaction",
+                "reaction": { "message_id": "wamid.target", "emoji": "" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-button",
+                "timestamp": "1714510012",
+                "type": "interactive",
+                "context": { "id": "wamid.menu", "from": "15550783881" },
+                "interactive": { "type": "button_reply", "button_reply": { "id": "orders", "title": "My orders" } }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-list",
+                "timestamp": "1714510013",
+                "type": "interactive",
+                "context": { "id": "wamid.catalog", "from": "15550783881" },
+                "interactive": { "type": "list_reply", "list_reply": { "id": "express", "title": "Express shipping", "description": "Next business day" } }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-quick-reply",
+                "timestamp": "1714510014",
+                "type": "button",
+                "context": { "id": "wamid.template", "from": "15550783881" },
+                "button": { "payload": "confirm_order", "text": "Confirm" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-unknown",
+                "timestamp": "1714510015",
+                "type": "interactive",
+                "interactive": { "type": "future_reply", "future_reply": { "value": 42 } }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-invalid",
+                "timestamp": "1714510016",
+                "type": "document",
+                "document": { "id": "invalid-id", "mime_type": "application/pdf" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-group",
+                "timestamp": "1714510017",
+                "group_id": "group.example",
+                "type": "image",
+                "image": { "id": "2754859441498133", "mime_type": "image/jpeg" }
+              },
+              {
+                "from": "16505551234",
+                "id": "wamid.rich-text",
+                "timestamp": "1714510018",
+                "type": "text",
+                "text": { "body": "Hello again" }
+              }
+            ],
+            "statuses": [
+              { "id": "wamid.target", "status": "read", "timestamp": "1714510019", "recipient_id": "16505551234" }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

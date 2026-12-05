@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -100,11 +101,99 @@ identifier!(
     "message ID must be a nonempty opaque identifier"
 );
 identifier!(
-    /// A Meta upload identifier usable in a template media header.
-    MediaId,
+    MediaIdentifier,
     digits,
     "media ID must contain decimal digits"
 );
+
+/// A Meta media identifier. IDs from uploads and verified webhooks also retain their phone owner.
+///
+/// Serde represents the ID as the Graph API's string. Store the owner separately if you need
+/// to preserve it across a serialization round trip. Equality and hashing use the ID string.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MediaId {
+    value: MediaIdentifier,
+    #[serde(skip)]
+    owner: Option<PhoneNumberId>,
+}
+
+impl MediaId {
+    /// Validates and owns an ID string with no known phone owner.
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
+        Ok(Self {
+            value: MediaIdentifier::new(value)?,
+            owner: None,
+        })
+    }
+
+    /// Borrows the original identifier.
+    pub fn as_str(&self) -> &str {
+        self.value.as_str()
+    }
+
+    /// Returns the associated business phone number when it is known.
+    pub fn owner_phone_number_id(&self) -> Option<&PhoneNumberId> {
+        self.owner.as_ref()
+    }
+
+    #[cfg(any(feature = "media", feature = "webhooks"))]
+    pub(crate) fn bind_to(&mut self, phone: &PhoneNumberId) {
+        self.owner = Some(phone.clone());
+    }
+
+    pub(crate) fn check_owner(&self, phone: &PhoneNumberId) -> Result<(), Error> {
+        if self
+            .owner_phone_number_id()
+            .is_some_and(|owner| owner != phone)
+        {
+            return Err(Error::WrongPhoneNumber);
+        }
+        Ok(())
+    }
+}
+
+impl PartialEq for MediaId {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Eq for MediaId {}
+
+impl Hash for MediaId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value.hash(state);
+    }
+}
+
+impl TryFrom<String> for MediaId {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl AsRef<str> for MediaId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl FromStr for MediaId {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+impl fmt::Debug for MediaId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("MediaId([redacted])")
+    }
+}
 identifier!(
     /// An opaque WhatsApp user identifier from a response or webhook.
     WhatsAppId,

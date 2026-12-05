@@ -1,9 +1,8 @@
 use std::collections::HashSet;
 
+use super::MediaSource;
+use crate::{Error, PhoneNumberId};
 use serde::Serialize;
-use url::Url;
-
-use crate::{Error, MediaId};
 
 /// An approved template with typed header, body, and dynamic button components.
 #[derive(Clone, Serialize)]
@@ -91,7 +90,7 @@ impl TemplateMessage {
         self
     }
 
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self, phone: &PhoneNumberId) -> Result<(), Error> {
         if !valid_name(&self.name) || self.name.len() > 512 {
             return Err(Error::InvalidMessage(
                 "template name must use lowercase letters, digits, or underscores (up to 512 characters)",
@@ -144,7 +143,7 @@ impl TemplateMessage {
 
             let mut names = HashSet::new();
             for parameter in parameters {
-                parameter.validate()?;
+                parameter.validate(phone)?;
                 if let TemplateParameter::Text {
                     parameter_name: Some(name),
                     ..
@@ -295,7 +294,7 @@ impl TemplateParameter {
         )
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self, phone: &PhoneNumberId) -> Result<(), Error> {
         match self {
             Self::Text {
                 text,
@@ -330,42 +329,8 @@ impl TemplateParameter {
             Self::Image { image }
             | Self::Video { video: image }
             | Self::Document { document: image } => {
-                image.validate()?;
+                image.validate(phone)?;
             }
-        }
-        Ok(())
-    }
-}
-
-/// Source of an existing template header attachment.
-#[derive(Clone, Serialize)]
-#[serde(untagged)]
-pub enum MediaSource {
-    /// An uploaded Meta media ID.
-    Id {
-        /// Existing media identifier.
-        id: MediaId,
-    },
-    /// An HTTP(S) URL Meta can fetch.
-    Link {
-        /// Attachment URL.
-        link: String,
-    },
-}
-
-impl MediaSource {
-    fn validate(&self) -> Result<(), Error> {
-        if let Self::Link { link } = self
-            && !Url::parse(link).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https")
-                    && url.host().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-        {
-            return Err(Error::InvalidMessage(
-                "media links must be HTTP(S) URLs without credentials",
-            ));
         }
         Ok(())
     }

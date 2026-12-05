@@ -8,6 +8,7 @@ use crate::{BusinessAccountId, Error, PhoneNumberId};
 const GRAPH_BASE_URL: &str = "https://graph.facebook.com";
 
 /// Settings for one outbound connection. Validated when used to build a client.
+#[derive(Clone)]
 pub struct ConnectionConfig {
     access_token: String,
     phone_number_id: String,
@@ -113,18 +114,14 @@ impl ConnectionConfig {
             .path_segments_mut()
             .map_err(|_| invalid_url())?
             .pop_if_empty()
-            .extend([
-                self.api_version.as_str(),
-                phone_number_id.as_str(),
-                "messages",
-            ]);
+            .push(&self.api_version);
 
         Ok(Connection {
             access_token: self.access_token,
             phone_number_id,
             business_account_id,
             timeout: self.timeout,
-            endpoint,
+            graph: endpoint,
         })
     }
 }
@@ -155,5 +152,27 @@ pub(crate) struct Connection {
     pub(crate) phone_number_id: PhoneNumberId,
     pub(crate) business_account_id: Option<BusinessAccountId>,
     pub(crate) timeout: Duration,
-    pub(crate) endpoint: Url,
+    graph: Url,
+}
+
+impl Connection {
+    pub(crate) fn endpoint(&self, segments: &[&str]) -> Url {
+        let mut url = self.graph.clone();
+        url.path_segments_mut()
+            .expect("validated Graph URL is hierarchical")
+            .extend(segments.iter().copied());
+        url
+    }
+
+    #[cfg(feature = "media")]
+    pub(crate) fn allows_download(&self, url: &Url) -> bool {
+        self.graph.scheme() == "http" && self.graph.origin() == url.origin()
+            || url.scheme() == "https"
+                && url.port_or_known_default() == Some(443)
+                && url.host_str() == Some("lookaside.fbsbx.com")
+                && matches!(
+                    url.path(),
+                    "/whatsapp_business/attachments" | "/whatsapp_business/attachments/"
+                )
+    }
 }

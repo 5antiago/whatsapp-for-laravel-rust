@@ -12,6 +12,11 @@
 - Authenticate exact webhook bytes before decoding. Keep the streaming body cap.
 - Keep message sends free of transport retries and redirects. Preserve uncertain
   outcomes and make webhook replay semantics explicit.
+- Keep each connection's credentials on that client's requests. Resolve webhook
+  replies by receiving phone number and check a configured business account ID.
+- Scope media retrieval and deletion by phone number. Authenticate only approved
+  media destinations. Bound streamed downloads and publish verified files without
+  overwriting the destination.
 - Use Laravel's native event dispatcher and app-scoped HTTP fakes. Use local
   loopback for real transport behavior. Tests require no Meta credentials.
 - Read [the architecture](docs/architecture.md) before changing integration seams.
@@ -29,6 +34,10 @@ cargo test --locked --all-features
 cargo test --locked
 cargo test --locked --no-default-features
 cargo test --locked --no-default-features --features testing
+cargo test --locked --no-default-features --features media
+cargo test --locked --no-default-features --features media,testing
+cargo test --locked --no-default-features --features webhooks
+cargo test --locked --no-default-features --features webhooks,testing
 cargo doc --locked --no-deps --all-features
 cargo package --locked
 ```

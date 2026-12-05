@@ -3,20 +3,75 @@ use std::process::ExitCode;
 use laravel::Application;
 use laravel::container::Inject;
 use laravel::event::{Event, listener};
-use whatsapp_for_laravel_rust::events::MessageReceived;
-use whatsapp_for_laravel_rust::{Message, WhatsAppClient, WhatsAppServiceProvider};
+use whatsapp_for_laravel_rust::events::{IncomingContent, InteractiveReply, MessageReceived};
+use whatsapp_for_laravel_rust::{Error, Message, WhatsAppConnections, WhatsAppServiceProvider};
 
 #[listener]
 async fn respond(
     event: Event<MessageReceived>,
-    client: Inject<WhatsAppClient>,
+    connections: Inject<WhatsAppConnections>,
 ) -> laravel::Result<()> {
-    let reply = match event.message.text().trim() {
-        "hello" => "Welcome!",
-        "help" => "How can we help you?",
-        _ => "Thanks for your message.",
-    };
-    event.reply(&client)?.send(Message::text(reply)).await?;
+    let client = event.connection(&connections)?;
+    let reply = event.reply(&client)?;
+    match event.message.content() {
+        IncomingContent::InteractiveReply(InteractiveReply::Button(button)) => {
+            // The menu's actions are public. Authorize the sender before adding private actions.
+            match button.id.as_str() {
+                "hours" => {
+                    let document = client
+                        .media()
+                        .upload_bytes(
+                            "Support hours\nMonday to Friday, 9 AM to 5 PM\n",
+                            "support-hours.txt",
+                            "text/plain",
+                        )
+                        .await?;
+                    reply
+                        .send(Message::document(document.id).filename("support-hours.txt"))
+                        .await?;
+                }
+                "delivery" => {
+                    reply
+                        .send(Message::request_location("Share your delivery location."))
+                        .await?;
+                }
+                _ => {}
+            }
+        }
+        IncomingContent::Audio(audio) => {
+            let received = client
+                .media()
+                .with_download_limit(16 * 1024 * 1024)
+                .download(&audio.media.id)
+                .await?;
+            reply
+                .send(Message::text(format!(
+                    "I received your audio ({} bytes).",
+                    received.bytes.len()
+                )))
+                .await?;
+        }
+        IncomingContent::Location(_) => {
+            let sender = event.message.sender().ok_or(Error::InvalidMessage(
+                "the incoming message has no reply address",
+            ))?;
+            client
+                .to(sender)
+                .send(Message::reaction(event.message.id.clone(), "👍"))
+                .await?;
+        }
+        IncomingContent::Text(_) => {
+            reply
+                .send(
+                    Message::buttons("What can I help you with?")
+                        .header("Customer support")
+                        .button("hours", "Support hours")
+                        .button("delivery", "Delivery location"),
+                )
+                .await?;
+        }
+        _ => {}
+    }
     Ok(())
 }
 

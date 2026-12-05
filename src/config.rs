@@ -116,6 +116,38 @@ impl WhatsAppConfig {
     }
 }
 
+/// Programmatic outbound settings for an application with named connections.
+///
+/// Install this section with `config.set(...)` in `ApplicationBuilder::with_config`.
+/// Once a named connection is configured, this section supplies all outbound settings.
+/// [`WhatsAppConfig`] still supplies webhook signing and verification settings.
+#[derive(Clone, Default)]
+pub struct WhatsAppConnectionsConfig {
+    pub(crate) default: Option<String>,
+    pub(crate) connections: Vec<(String, ConnectionConfig)>,
+}
+
+impl WhatsAppConnectionsConfig {
+    /// Creates an empty section, which uses the legacy outbound configuration.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a connection by name. The provider validates names and settings at boot.
+    pub fn with_connection(mut self, name: impl Into<String>, config: ConnectionConfig) -> Self {
+        self.connections.push((name.into(), config));
+        self
+    }
+
+    /// Selects the connection used by [`crate::whatsapp`] and `Inject<WhatsAppClient>`.
+    ///
+    /// If this builder is omitted, a connection named `default` is required.
+    pub fn with_default(mut self, name: impl Into<String>) -> Self {
+        self.default = Some(name.into());
+        self
+    }
+}
+
 #[cfg(feature = "webhooks")]
 fn valid_webhook_path(path: &str) -> bool {
     path.strip_prefix('/').is_some_and(|path| {

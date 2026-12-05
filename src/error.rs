@@ -11,6 +11,28 @@ pub enum Error {
     #[error("invalid WhatsApp configuration: {0}")]
     InvalidConfiguration(&'static str),
 
+    /// The requested connection name is absent from the application's configuration.
+    #[error("unknown WhatsApp connection name; check the named connections configuration")]
+    UnknownConnection,
+
+    /// More than one connection uses the same configured name.
+    #[error("duplicate WhatsApp connection name; configure a unique name for each connection")]
+    DuplicateConnectionName,
+
+    /// No default is configured, or the configured default is not registered.
+    #[error("no default WhatsApp connection; configure one or select a named connection")]
+    MissingDefaultConnection,
+
+    /// No configured connection covers the requested receiving phone number.
+    #[error("no WhatsApp connection for the receiving phone number")]
+    UnknownPhoneNumber,
+
+    /// More than one configured connection uses the same business phone number.
+    #[error(
+        "ambiguous WhatsApp phone number mapping; configure one connection per phone number ID"
+    )]
+    AmbiguousConnection,
+
     /// A Laravel operation lost or was called outside its application scope.
     #[error("a Laravel application scope is required for this WhatsApp operation")]
     ApplicationScope,
@@ -19,9 +41,13 @@ pub enum Error {
     #[error("invalid WhatsApp message: {0}")]
     InvalidMessage(&'static str),
 
-    /// An event belongs to another business phone number.
-    #[error("select the WhatsApp client for the receiving phone number")]
+    /// An event or media ID belongs to another business phone number.
+    #[error("select the WhatsApp client for the event or media's business phone number")]
     WrongPhoneNumber,
+
+    /// The event lacks the client's configured business account ID.
+    #[error("select the WhatsApp client for the receiving business account")]
+    WrongBusinessAccount,
 
     /// The HTTP client could not prepare the request.
     #[error("could not prepare the WhatsApp HTTP request")]
@@ -47,6 +73,64 @@ pub enum Error {
     #[error("{0}")]
     Api(Box<MetaError>),
 
+    /// A media request failed at the indicated operation.
+    #[cfg(feature = "media")]
+    #[error("WhatsApp media {operation} failed: {source}")]
+    Media {
+        /// Operation that failed.
+        operation: crate::media::MediaOperation,
+        /// Redacted failure.
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// The media MIME type or file format is unsupported.
+    #[cfg(feature = "media")]
+    #[error("unsupported WhatsApp media format")]
+    UnsupportedMediaType,
+
+    /// An upload or download exceeded the applicable limit or was empty.
+    #[cfg(feature = "media")]
+    #[error("WhatsApp media is empty or exceeds the {limit}-byte limit")]
+    MediaSize {
+        /// Maximum allowed byte count.
+        limit: u64,
+    },
+
+    /// The remote download URL or response redirect failed the destination policy.
+    #[cfg(feature = "media")]
+    #[error("WhatsApp media download requires a trusted HTTPS destination without redirects")]
+    UnsafeMediaUrl,
+
+    /// Meta reported that binary content was unavailable after one URL refresh.
+    #[cfg(feature = "media")]
+    #[error("WhatsApp media is unavailable after refreshing an expired or missing download URL")]
+    ExpiredMediaUrl {
+        /// Final HTTP response from the content endpoint.
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// The downloaded bytes did not match the advertised length or checksum.
+    #[cfg(feature = "media")]
+    #[error("WhatsApp media did not match its expected length or SHA-256 checksum")]
+    MediaIntegrity,
+
+    /// The destination is invalid or already exists.
+    #[cfg(feature = "media")]
+    #[error("choose a valid media destination that does not already exist")]
+    UnsafeMediaDestination,
+
+    /// A caller-provided upload file could not be read or was invalid.
+    #[cfg(feature = "media")]
+    #[error("WhatsApp media upload requires a readable regular file and a valid filename")]
+    MediaInput,
+
+    /// The destination file could not be prepared, written, or published.
+    #[cfg(feature = "media")]
+    #[error("could not write the WhatsApp media destination")]
+    MediaOutput,
+
     /// The webhook signature was missing, malformed, or did not match.
     #[cfg(feature = "webhooks")]
     #[error("invalid WhatsApp webhook signature")]
@@ -64,10 +148,35 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn api(
+        status: u16,
+        body: &[u8],
+        retry_after: Option<String>,
+        secrets: &[&str],
+    ) -> Self {
+        let remote = serde_json::from_slice::<FailureEnvelope>(body)
+            .map(|body| body.error)
+            .unwrap_or_default();
+        let redact = |value: String| redact(&value, secrets);
+        Self::Api(Box::new(MetaError {
+            status,
+            code: remote.code,
+            subcode: remote.subcode,
+            error_type: remote.error_type.map(redact),
+            message: remote.message.map(redact),
+            details: remote.details.map(|data| redact_value(data, secrets)),
+            trace_id: remote.trace_id.map(redact),
+            retry_after: retry_after.map(redact),
+            is_transient: remote.is_transient,
+        }))
+    }
+
     /// Returns the structured response when Meta returned an HTTP error.
     pub fn meta_error(&self) -> Option<&MetaError> {
         match self {
             Self::Api(error) => Some(error),
+            #[cfg(feature = "media")]
+            Self::Media { source, .. } | Self::ExpiredMediaUrl { source } => source.meta_error(),
             _ => None,
         }
     }
@@ -99,6 +208,13 @@ impl Error {
 
     /// Whether an operation may have reached Meta without a trustworthy outcome.
     pub fn is_outcome_unknown(&self) -> bool {
+        #[cfg(feature = "media")]
+        if let Self::Media { operation, source } = self {
+            return matches!(
+                operation,
+                crate::media::MediaOperation::Upload | crate::media::MediaOperation::Delete
+            ) && source.is_outcome_unknown();
+        }
         matches!(self, Self::Network | Self::Timeout | Self::Deserialization)
             || self
                 .meta_error()

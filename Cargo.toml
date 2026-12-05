@@ -1,6 +1,6 @@
 [package]
 name = "whatsapp-for-laravel-rust"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -12,8 +12,9 @@ keywords = ["laravel", "whatsapp", "messaging", "webhooks"]
 categories = ["api-bindings", "web-programming"]
 
 [features]
-default = ["webhooks"]
+default = ["media", "webhooks"]
 webhooks = ["dep:hex", "dep:hmac", "dep:sha2", "dep:subtle", "dep:serde_urlencoded"]
+media = ["dep:base64", "dep:hex", "dep:sha2", "dep:tempfile", "dep:tokio"]
 testing = []
 
 [dependencies]
@@ -22,13 +23,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 url = "2"
+emojis = { version = "0.9.1", default-features = false }
+base64 = { version = "0.22", optional = true }
 hex = { version = "0.4", optional = true }
 hmac = { version = "0.13", optional = true }
 sha2 = { version = "0.11", optional = true }
 subtle = { version = "2.6", optional = true }
 serde_urlencoded = { version = "0.7", optional = true }
+tempfile = { version = "3", optional = true }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "time"], optional = true }
 
 [[example]]
 name = "chatbot"
 path = "examples/chatbot/main.rs"
-required-features = ["webhooks"]
+required-features = ["media", "webhooks"]

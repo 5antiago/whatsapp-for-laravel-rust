@@ -7,7 +7,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    BusinessAccountId, Error, MessageId, PhoneNumberId, Recipient, WhatsAppClient, WhatsAppId,
+    BusinessAccountId, Error, MessageId, PhoneNumberId, Recipient, WhatsAppClient,
+    WhatsAppConnections, WhatsAppId,
+};
+
+pub use crate::webhooks::incoming::{
+    ButtonReply, Forwarding, IncomingAudio, IncomingCaptionedMedia, IncomingContent,
+    IncomingDocument, IncomingLocation, IncomingMedia, IncomingMessage, IncomingReaction,
+    IncomingReply, IncomingSticker, InteractiveReply, ListReply, TemplateQuickReply,
 };
 
 /// Account and receiving number metadata supplied in a webhook change.
@@ -43,46 +50,7 @@ pub struct ContactProfile {
     pub username: Option<String>,
 }
 
-/// The message quoted by an incoming message.
-#[derive(Clone, Deserialize)]
-pub struct IncomingReply {
-    /// The identifier of the original message.
-    pub id: Option<MessageId>,
-    /// The WhatsApp ID of the original sender.
-    pub from: Option<WhatsAppId>,
-}
-
-/// An incoming individual text message.
-#[derive(Clone, Deserialize)]
-pub struct IncomingMessage {
-    /// Identifier which can be used to reply or mark the message as read.
-    pub id: MessageId,
-    /// WhatsApp sender number, when available.
-    pub from: Option<WhatsAppId>,
-    /// Business-scoped sender ID, when available.
-    pub from_user_id: Option<WhatsAppId>,
-    /// Parent business-scoped sender ID, when available.
-    pub from_parent_user_id: Option<WhatsAppId>,
-    /// Unix time in seconds encoded as a string by Meta.
-    pub timestamp: String,
-    /// Reply context when this message quotes another message.
-    pub context: Option<IncomingReply>,
-    text: IncomingText,
-}
-
-#[derive(Clone, Deserialize)]
-struct IncomingText {
-    body: String,
-}
-
-impl IncomingMessage {
-    /// Returns the text content as received.
-    pub fn text(&self) -> &str {
-        &self.text.body
-    }
-}
-
-/// A received individual WhatsApp text message.
+/// A received individual WhatsApp message.
 #[derive(Clone, Event)]
 pub struct MessageReceived {
     /// Metadata of the receiving account and business phone.
@@ -94,24 +62,43 @@ pub struct MessageReceived {
 }
 
 impl MessageReceived {
+    /// Resolves the connection for the event's receiving phone number.
+    ///
+    /// If the connection specifies a business account, the event must match it.
+    pub fn connection(&self, connections: &WhatsAppConnections) -> Result<WhatsAppClient, Error> {
+        let phone_number = self
+            .metadata
+            .phone_number_id
+            .as_ref()
+            .ok_or(Error::WrongPhoneNumber)?;
+        let client = connections.for_phone_number(phone_number)?;
+        self.validate_connection(&client)?;
+        Ok(client)
+    }
+
     /// Begins a contextual reply using the same business phone number as the incoming event.
     ///
-    /// Give this method a client selected for the event's receiving number. The sender's
+    /// If the client specifies a business account, the event must match it. The sender's
     /// international number is preferred when available, with the sender's scoped ID as fallback.
     pub fn reply(&self, client: &WhatsAppClient) -> Result<Recipient, Error> {
+        self.validate_connection(client)?;
+        let sender = self.message.sender().ok_or(Error::InvalidMessage(
+            "the incoming message has no reply address",
+        ))?;
+        Ok(client.to(sender).reply_to(&self.message.id))
+    }
+
+    fn validate_connection(&self, client: &WhatsAppClient) -> Result<(), Error> {
         if self.metadata.phone_number_id.as_ref() != Some(client.phone_number_id()) {
             return Err(Error::WrongPhoneNumber);
         }
-        let sender = self
-            .message
-            .from
-            .as_ref()
-            .or(self.message.from_user_id.as_ref())
-            .or(self.message.from_parent_user_id.as_ref())
-            .ok_or(Error::InvalidMessage(
-                "the incoming message has no reply address",
-            ))?;
-        Ok(client.to(sender).reply_to(&self.message.id))
+        if client
+            .business_account_id()
+            .is_some_and(|id| self.metadata.business_account_id.as_ref() != Some(id))
+        {
+            return Err(Error::WrongBusinessAccount);
+        }
+        Ok(())
     }
 }
 

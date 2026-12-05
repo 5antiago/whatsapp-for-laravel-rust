@@ -1,6 +1,7 @@
 //! Webhook verification, Laravel route handlers, and authenticated event processing.
 
 mod handlers;
+pub(crate) mod incoming;
 mod payload;
 mod signature;
 

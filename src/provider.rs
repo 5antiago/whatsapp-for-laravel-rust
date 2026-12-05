@@ -3,21 +3,31 @@ use laravel::container::{Container, Inject, Registrar};
 use laravel::context::Context;
 use laravel::foundation::ServiceProvider;
 
-use crate::{Error, WhatsAppClient, WhatsAppConfig};
+use crate::{
+    Error, WhatsAppClient, WhatsAppConfig, WhatsAppConnections, WhatsAppConnectionsConfig,
+};
 
-/// Registers WhatsApp configuration, its default client, and enabled webhook routes.
+/// Registers WhatsApp configuration, its connections, and enabled webhook routes.
 pub struct WhatsAppServiceProvider;
 
 impl ServiceProvider for WhatsAppServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
+        config.set(WhatsAppConnectionsConfig::default());
     }
 
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
         app.singleton(async |container| {
-            let config = container.config().section::<WhatsAppConfig>();
-            Ok(WhatsAppClient::configured(config.connection()?)?)
+            let config = container.config();
+            Ok(WhatsAppConnections::build(
+                config.section::<WhatsAppConfig>(),
+                config.section::<WhatsAppConnectionsConfig>(),
+            )?)
+        });
+        app.singleton(async |container| {
+            let connections = container.resolve::<WhatsAppConnections>().await?;
+            Ok(connections.default_connection()?)
         });
 
         #[cfg(feature = "webhooks")]
@@ -36,9 +46,7 @@ impl ServiceProvider for WhatsAppServiceProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         let config = app.config().section::<WhatsAppConfig>();
         config.validate_webhook()?;
-        if !config.webhook_enabled || config.has_outbound_settings() {
-            config.connection()?.validate()?;
-        }
+        app.resolve::<WhatsAppConnections>().await?;
         Ok(())
     }
 }
@@ -52,4 +60,15 @@ pub async fn whatsapp() -> laravel::Result<Inject<WhatsAppClient>> {
         return Err(Error::ApplicationScope.into());
     }
     laravel::resolve::<WhatsAppClient>().await
+}
+
+/// Resolves the configured WhatsApp connections in the current Laravel application.
+///
+/// Use this for named or phone-based selection, including apps with inbound webhooks
+/// enabled and no outbound configuration.
+pub async fn whatsapp_connections() -> laravel::Result<Inject<WhatsAppConnections>> {
+    if Context::current().is_none() {
+        return Err(Error::ApplicationScope.into());
+    }
+    laravel::resolve::<WhatsAppConnections>().await
 }
