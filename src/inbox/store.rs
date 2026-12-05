@@ -156,8 +156,9 @@ impl Store {
 
         self.timed(
             "UPDATE whatsapp_inbox
-             SET state = $4, ready_at = DB_NOW + $5, dispatch_at = DB_NOW + $5,
-                 terminal_at = CASE WHEN $4 IN ('processed', 'failed') THEN DB_NOW ELSE NULL END,
+             SET state = CAST($4 AS TEXT), ready_at = DB_NOW + $5, dispatch_at = DB_NOW + $5,
+                 terminal_at = CASE WHEN CAST($4 AS TEXT) IN ('processed', 'failed')
+                                    THEN DB_NOW ELSE NULL END,
                  error_code = $6
              WHERE scope = $1 AND id = $2 AND generation = $3
                  AND state = 'processing' AND ready_at > DB_LIVE",
