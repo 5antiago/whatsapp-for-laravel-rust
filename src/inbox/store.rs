@@ -1,11 +1,11 @@
-use laravel::db::{self, AnyConnection, AnyQuery, Driver, sqlx::AssertSqlSafe};
+use laravel::db::{self, AssertSqlSafe, Connection, Driver, Query};
 
 const INSERT_BATCH: usize = 128;
 const PRUNE_BATCH: i64 = 500;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(super) struct Store {
-    db: AnyConnection,
+    db: Connection,
     scope: String,
 }
 
@@ -65,7 +65,7 @@ struct Inserted {
 }
 
 impl Store {
-    pub(super) fn new(db: AnyConnection, scope: String) -> Self {
+    pub(super) fn new(db: Connection, scope: String) -> Self {
         Self {
             db: db.outside_transaction(),
             scope,
@@ -132,14 +132,14 @@ impl Store {
         self.timed(
             "UPDATE whatsapp_inbox
              SET state = 'processing', generation = generation + 1, attempts = attempts + 1,
-                 ready_at = DB_LIVE + $3, dispatch_at = DB_LIVE + $3
-             WHERE scope = $1 AND id = $2 AND ready_at <= DB_NOW AND attempts < $4
+                 ready_at = DB_LIVE + $1, dispatch_at = DB_LIVE + $1
+             WHERE scope = $2 AND id = $3 AND ready_at <= DB_NOW AND attempts < $4
                  AND state IN ('pending', 'retry', 'processing')
              RETURNING id, connection, payload, attempts, generation, DB_LIVE - created_at AS lag_seconds",
         )
+        .bind(i64::from(lease_seconds))
         .bind(self.scope.as_str())
         .bind(id)
-        .bind(i64::from(lease_seconds))
         .bind(i64::from(max_attempts))
         .update_returning_as()
         .await
@@ -158,19 +158,19 @@ impl Store {
 
         self.timed(
             "UPDATE whatsapp_inbox
-             SET state = CAST($4 AS TEXT), ready_at = DB_NOW + $5, dispatch_at = DB_NOW + $5,
-                 terminal_at = CASE WHEN CAST($4 AS TEXT) IN ('processed', 'failed')
+             SET state = CAST($1 AS TEXT), ready_at = DB_NOW + $2, dispatch_at = DB_NOW + $2,
+                 terminal_at = CASE WHEN CAST($1 AS TEXT) IN ('processed', 'failed')
                                     THEN DB_NOW ELSE NULL END,
-                 error_code = $6
-             WHERE scope = $1 AND id = $2 AND generation = $3
+                 error_code = $3
+             WHERE scope = $4 AND id = $5 AND generation = $6
                  AND state = 'processing' AND ready_at > DB_LIVE",
         )
-        .bind(self.scope.as_str())
-        .bind(claim.id)
-        .bind(claim.generation)
         .bind(state)
         .bind(delay)
         .bind(code)
+        .bind(self.scope.as_str())
+        .bind(claim.id)
+        .bind(claim.generation)
         .update()
         .await
         .map(|affected| affected == 1)
@@ -194,39 +194,39 @@ impl Store {
                                    ELSE 'attempts_exhausted' END
              WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
                  AND ready_at <= DB_NOW AND attempts >= $2
-                 AND (CAST($4 AS TEXT) IS NULL OR connection = $4)
+                 AND (CAST($3 AS TEXT) IS NULL OR connection = $3)
                  AND id IN (SELECT id FROM whatsapp_inbox
                             WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
                                 AND ready_at <= DB_NOW AND attempts >= $2
-                                AND (CAST($4 AS TEXT) IS NULL OR connection = $4)
-                            ORDER BY ready_at, id LIMIT $3)",
+                                AND (CAST($3 AS TEXT) IS NULL OR connection = $3)
+                            ORDER BY ready_at, id LIMIT $4)",
             )
             .bind(self.scope.as_str())
             .bind(max_attempts)
-            .bind(limit)
             .bind(connection)
+            .bind(limit)
             .update()
             .await
             .map_err(redact)?;
 
         self.timed(
             "UPDATE whatsapp_inbox
-             SET dispatch_at = DB_NOW + $4
-             WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
-                 AND dispatch_at <= DB_NOW AND ready_at <= DB_NOW AND attempts < $2
-                 AND (CAST($5 AS TEXT) IS NULL OR connection = $5)
+             SET dispatch_at = DB_NOW + $1
+             WHERE scope = $2 AND state IN ('pending', 'retry', 'processing')
+                 AND dispatch_at <= DB_NOW AND ready_at <= DB_NOW AND attempts < $3
+                 AND (CAST($4 AS TEXT) IS NULL OR connection = $4)
                  AND id IN (SELECT id FROM whatsapp_inbox
-                            WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
-                                AND dispatch_at <= DB_NOW AND ready_at <= DB_NOW AND attempts < $2
-                                AND (CAST($5 AS TEXT) IS NULL OR connection = $5)
-                            ORDER BY dispatch_at, id LIMIT $3)
+                            WHERE scope = $2 AND state IN ('pending', 'retry', 'processing')
+                                AND dispatch_at <= DB_NOW AND ready_at <= DB_NOW AND attempts < $3
+                                AND (CAST($4 AS TEXT) IS NULL OR connection = $4)
+                            ORDER BY dispatch_at, id LIMIT $5)
              RETURNING id",
         )
+        .bind(i64::from(dispatch_cooldown_seconds))
         .bind(self.scope.as_str())
         .bind(max_attempts)
-        .bind(limit)
-        .bind(i64::from(dispatch_cooldown_seconds))
         .bind(connection)
+        .bind(limit)
         .update_returning_all_as::<Inserted>()
         .await
         .map(|rows| (rows.into_iter().map(|row| row.id).collect(), exhausted))
@@ -381,7 +381,9 @@ impl Store {
         i64::try_from(affected).map_err(|_| database_error())
     }
 
-    fn timed(&self, sql: &str) -> AnyQuery<'static> {
+    // `$n` must appear in ascending order. PostgreSQL binds it by number and SQLite by
+    // appearance, so a later number written first would attach the wrong value on SQLite.
+    fn timed(&self, sql: &str) -> Query<'static> {
         let (now, live) = match self.db.driver() {
             Driver::Postgres => (
                 "CAST(FLOOR(EXTRACT(EPOCH FROM statement_timestamp())) AS BIGINT)",

@@ -2,7 +2,7 @@
 
 An expressive, type-safe, and Laravel-native integration for the WhatsApp Cloud API. Built for Rust, designed for Laravel.
 
-Version 0.3 supports Laravel Rust 0.2 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
+Version 0.4 supports Laravel Rust 0.3 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
 
 ## Install and register
 

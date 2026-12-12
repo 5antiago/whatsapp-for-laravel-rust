@@ -1,6 +1,6 @@
-use laravel::db::{AnyTransaction, Driver};
+use laravel::db::{Driver, Transaction};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !matches!(tx.driver(), Driver::Postgres | Driver::Sqlite) {
         return Err(laravel::abort_with(
             500,

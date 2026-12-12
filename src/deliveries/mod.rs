@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use laravel::container::Registrar;
 use laravel::context::Context;
-use laravel::db::AnyConnection;
+use laravel::db::Connection;
 
 use crate::{Error, MessageId, SendResponse, WhatsAppClient, WhatsAppReliabilityConfig};
 use persistence::{Observation, Scope};
@@ -120,7 +120,7 @@ pub struct DeliveryObservation {
 
 /// Reads observations for a single application's configured WhatsApp connection.
 pub struct DeliveryTracker {
-    connection: AnyConnection,
+    connection: Connection,
     scope: Scope,
 }
 
@@ -204,7 +204,7 @@ fn application_scope(settings: &WhatsAppReliabilityConfig) -> Result<&str, Error
     settings.scope()
 }
 
-fn database(settings: &WhatsAppReliabilityConfig) -> Result<AnyConnection, Error> {
+fn database(settings: &WhatsAppReliabilityConfig) -> Result<Connection, Error> {
     crate::storage::database(settings.database_connection.as_deref())
 }
 

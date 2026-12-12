@@ -1,6 +1,6 @@
 [package]
 name = "whatsapp-for-laravel-rust"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -23,7 +23,7 @@ delivery-tracking = ["laravel/database-postgres", "laravel/database-sqlite"]
 notifications = []
 
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.2", default-features = false }
+laravel = { package = "laravel-rust", version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"

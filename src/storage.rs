@@ -1,6 +1,6 @@
 use laravel::config::Config;
 use laravel::config::database::{Database, Source};
-use laravel::db::{self, AnyConnection, Driver};
+use laravel::db::{self, Connection, Driver};
 
 use crate::Error;
 
@@ -29,7 +29,7 @@ pub(crate) fn validate_database(config: &Config, connection: Option<&str>) -> Re
     Ok(())
 }
 
-pub(crate) fn database(name: Option<&str>) -> Result<AnyConnection, Error> {
+pub(crate) fn database(name: Option<&str>) -> Result<Connection, Error> {
     let db = match name {
         Some(name) => db::connection(name),
         None => db::default_connection(),
