@@ -7,6 +7,7 @@ use laravel::container::Registrar;
 use laravel::queue::{Queueable, job};
 
 use self::store::{NewEvent, Outcome, Store};
+use crate::reliability::MAX_LEASE_SECONDS;
 use crate::webhooks::{VerifiedWebhook, queued};
 use crate::{Error, WebhookProcessingMode, WhatsAppReliabilityConfig};
 
@@ -100,7 +101,11 @@ struct ProcessInboxEvent {
     id: i64,
 }
 
-#[job(name = "whatsapp.process-inbox.v1", tries = 1)]
+#[job(
+    name = "whatsapp.process-inbox.v1",
+    tries = 1,
+    timeout = Duration::from_secs(u64::from(MAX_LEASE_SECONDS) + 60),
+)]
 impl ProcessInboxEvent {
     async fn handle(self) -> laravel::Result<()> {
         let config = crate::reliability::settings();
@@ -174,4 +179,19 @@ fn retry_delay(id: i64, attempts: i64) -> u32 {
     let seconds = 5 << attempts.saturating_sub(1).clamp(0, 8);
     let jitter = id.rem_euclid(i64::from(seconds / 2 + 1)) as u32;
     (seconds + jitter).min(900)
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::queue::Job;
+
+    use super::*;
+
+    #[test]
+    fn native_worker_deadline_allows_inbox_to_record_its_own_timeout() {
+        let options = ProcessInboxEvent::options();
+        assert_eq!(options.tries, Some(1));
+        let deadline = Duration::from(options.timeout.expect("explicit native worker deadline"));
+        assert!(deadline > Duration::from_secs(u64::from(MAX_LEASE_SECONDS)));
+    }
 }

@@ -61,7 +61,7 @@ The inbox is the durable source for accepted work. The route inserts all normali
 | Failed with retained payload | Pending after explicit operator retry. |
 | Processed | Payload pruning, then deduplication key pruning. |
 
-The inbox owns retries. Each Laravel inbox job has one attempt. Recovery drives exponential backoff with bounded jitter, renews work after an expired claim, and keeps terminal failures visible. The package sets the processing timeout below the lease duration. Fencing protects the database against stale completion. A worker can still crash after an application listener commits work and before it records completion.
+The inbox owns retries. Each Laravel inbox job has one attempt. Recovery drives exponential backoff with bounded jitter, renews work after an expired claim, and keeps terminal failures visible. The listener deadline is two seconds shorter than its lease. The native job has a separate 3660-second ceiling to leave time for database operations around the listener. Fencing protects the database against stale completion. A worker can still crash after an application listener commits work and before it records completion.
 
 Use `MessageReceived::idempotency_key()` in application storage. Commit the key together with the listener's database changes. For external effects, use a provider's own idempotency contract or an application outbox. Laravel Rust 0.2's queued-listener contract requires queueable event types. The package's existing events complete once Laravel finishes the awaited listeners. An awaited listener can enqueue its own job, whose execution is independent of the inbox.
 

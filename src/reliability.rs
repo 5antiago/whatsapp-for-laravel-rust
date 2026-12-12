@@ -2,6 +2,8 @@ use laravel::config::Config;
 
 use crate::{Error, WhatsAppConfig};
 
+pub(crate) const MAX_LEASE_SECONDS: u32 = 3_600;
+
 /// Selects when the webhook route acknowledges a verified delivery.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WebhookProcessingMode {
@@ -135,7 +137,7 @@ impl WhatsAppReliabilityConfig {
         }
         if mode == WebhookProcessingMode::Durable
             && (!(1..=25).contains(&self.max_attempts)
-                || !(10..=3600).contains(&self.lease_seconds)
+                || !(10..=MAX_LEASE_SECONDS).contains(&self.lease_seconds)
                 || !(10..=86_400).contains(&self.recovery_interval_seconds)
                 || self.retention_days == 0
                 || self.failed_retention_days == 0
