@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- Require Laravel Rust 0.3. Database access uses `Connection`, `Transaction`, `Query`, and `laravel::db::AssertSqlSafe` in place of `AnyConnection`, `AnyTransaction`, `AnyQuery`, and `laravel::db::sqlx::AssertSqlSafe`.
+
 ## 0.3.0
 
 - Add optional queued and durable webhook processing. The durable inbox commits verified events before acknowledgement and recovers undelivered jobs or expired claims.

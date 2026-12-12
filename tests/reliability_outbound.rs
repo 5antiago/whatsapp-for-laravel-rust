@@ -177,6 +177,35 @@ async fn local_limits_are_enforced_before_transport_and_allow_a_per_phone_overri
 }
 
 #[laravel::test]
+async fn a_spent_local_send_budget_reports_a_one_minute_retry() {
+    let app = application(false, 1);
+    app.scope(async || {
+        let http = client::fake()
+            .with(SALES_URL, json!({"messages":[{"id":WAMID}]}))
+            .prevent_stray_requests();
+        let sales = whatsapp().await.unwrap();
+        sales
+            .to(CUSTOMER)
+            .send(Message::text("first"))
+            .await
+            .unwrap();
+        let limit = sales
+            .to(CUSTOMER)
+            .send(Message::text("second"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            limit,
+            Error::LocalRateLimited {
+                retry_after_seconds: 60,
+            }
+        ));
+        http.assert_sent_count(1);
+    })
+    .await;
+}
+
+#[laravel::test]
 async fn encrypted_outbound_jobs_use_named_credentials_and_never_retry_an_ambiguous_response() {
     let app = application(false, 0);
     app.scope(async || {

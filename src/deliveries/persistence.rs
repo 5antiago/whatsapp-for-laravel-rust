@@ -1,4 +1,4 @@
-use laravel::db::{self, AnyConnection, AnyTransaction};
+use laravel::db::{self, Connection, Transaction};
 
 use crate::{Error, MessageId, PhoneNumberId};
 
@@ -89,7 +89,7 @@ impl StoredDelivery {
 }
 
 pub(super) async fn record(
-    connection: &AnyConnection,
+    connection: &Connection,
     scope: &Scope,
     observed_at: i64,
     events: &[Observation<'_>],
@@ -106,7 +106,7 @@ pub(super) async fn record(
 }
 
 async fn record_one(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     scope: &Scope,
     observed_at: i64,
     event: &Observation<'_>,
@@ -160,7 +160,7 @@ async fn record_one(
 }
 
 pub(super) async fn find(
-    connection: &AnyConnection,
+    connection: &Connection,
     scope: &Scope,
     message_id: &MessageId,
 ) -> Result<Option<StoredDelivery>, Error> {
@@ -190,7 +190,7 @@ struct StoredObservation {
 }
 
 pub(super) async fn history(
-    connection: &AnyConnection,
+    connection: &Connection,
     scope: &Scope,
     message_id: &MessageId,
     before: i64,
@@ -223,11 +223,26 @@ pub(super) async fn history(
 }
 
 pub(super) async fn prune(
-    connection: &AnyConnection,
+    connection: &Connection,
     scope: &str,
     cutoff: i64,
     apply: bool,
 ) -> Result<u64, Error> {
+    // Count the delivery rows themselves. SQLite's delete count also includes rows removed
+    // by the observation foreign key, which is not the number this command reports.
+    let count = db::query!(
+        connection,
+        "SELECT COUNT(*) FROM (
+             SELECT id FROM whatsapp_deliveries
+             WHERE application_scope = {scope} AND last_observed_at <= {cutoff}
+             ORDER BY last_observed_at, id LIMIT 100
+         ) AS expired"
+    )
+    .use_write_connection()
+    .scalar::<i64>()
+    .await
+    .map_err(|_| Error::Persistence)?
+    .unwrap_or(0);
     if apply {
         db::query!(
             connection,
@@ -241,20 +256,7 @@ pub(super) async fn prune(
         )
         .delete()
         .await
-        .map_err(|_| Error::Persistence)
-    } else {
-        let count = db::query!(
-            connection,
-            "SELECT COUNT(*) FROM (
-                 SELECT id FROM whatsapp_deliveries
-                 WHERE application_scope = {scope} AND last_observed_at <= {cutoff}
-                 ORDER BY last_observed_at, id LIMIT 100
-             ) AS expired"
-        )
-        .use_write_connection()
-        .scalar::<i64>()
-        .await
         .map_err(|_| Error::Persistence)?;
-        Ok(count.unwrap_or(0) as u64)
     }
+    u64::try_from(count).map_err(|_| Error::Persistence)
 }

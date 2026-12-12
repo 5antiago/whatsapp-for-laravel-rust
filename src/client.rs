@@ -180,11 +180,11 @@ impl WhatsAppClient {
             .await
             .map_err(|_| Error::RateLimiterUnavailable)?;
         result.map(|_| ()).map_err(|error| {
-            let retry_after_seconds = error
-                .headers()
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok()?.parse().ok())
-                .unwrap_or(1);
+            // Laravel's Retry-After is whole seconds, rounded up, and never zero.
+            let retry_after_seconds =
+                u64::try_from(error.retry_after().as_millis().div_ceil(1_000))
+                    .unwrap_or(u64::MAX)
+                    .max(1);
             metrics::counter!("whatsapp.outbound.local_throttled").increment(1);
             Error::LocalRateLimited {
                 retry_after_seconds,
@@ -267,6 +267,7 @@ impl Transport {
             .as_ref()
             .ok_or(Error::ApplicationScope)?
             .get_or_init(|| {
+                install_tls_provider();
                 no_replay(reqwest::Client::builder())
                     .timeout(connection.timeout)
                     .build()
@@ -292,6 +293,16 @@ pub(crate) fn standalone_error(error: reqwest::Error) -> Error {
         Error::Request
     } else {
         Error::Network
+    }
+}
+
+fn install_tls_provider() {
+    // Laravel 0.3 builds Reqwest without a crypto provider and installs ring when the
+    // application starts. A standalone client can be built first, and that panics otherwise.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
     }
 }
 
