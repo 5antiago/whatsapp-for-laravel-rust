@@ -164,6 +164,28 @@ impl IncomingMessage {
         }
     }
 
+    /// The customer's order. Verify every line against your own catalog before fulfillment.
+    pub fn order(&self) -> Option<&IncomingOrder> {
+        match &self.content {
+            IncomingContent::Order(order) => Some(order),
+            _ => None,
+        }
+    }
+
+    /// The product referenced by a customer inquiry, when identifiable.
+    /// Unrecognized context remains available in [Self::raw].
+    pub fn referred_product(&self) -> Option<ReferredProduct> {
+        ReferredProduct::deserialize(&self.raw["context"]["referred_product"]).ok()
+    }
+
+    /// The submitted Flow data. Check the sender, original message and token before use.
+    pub fn flow_response(&self) -> Option<&FlowResponse> {
+        match &self.content {
+            IncomingContent::Flow(response) => Some(response),
+            _ => None,
+        }
+    }
+
     /// Returns a reply to a template's quick-reply button.
     pub fn template_quick_reply(&self) -> Option<&TemplateQuickReply> {
         match &self.content {
@@ -197,8 +219,69 @@ pub enum IncomingContent {
     Reaction(IncomingReaction),
     /// A button or list selection.
     InteractiveReply(InteractiveReply),
+    /// A customer submitted a cart.
+    Order(IncomingOrder),
+    /// A customer submitted a Flow.
+    Flow(FlowResponse),
     /// A quick reply to a template.
     TemplateQuickReply(TemplateQuickReply),
+}
+
+/// Untrusted catalog and retailer identifiers in a product inquiry.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct ReferredProduct {
+    /// Reported product catalog.
+    pub catalog_id: crate::CatalogId,
+    /// Merchant-defined item identifier.
+    pub product_retailer_id: crate::ProductRetailerId,
+}
+
+/// Order submitted from a catalog or product message.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct IncomingOrder {
+    /// Reported product catalog.
+    pub catalog_id: crate::CatalogId,
+    /// Optional customer note.
+    pub text: Option<String>,
+    /// Unverified line items.
+    pub product_items: Vec<OrderItem>,
+}
+
+/// A customer-reported order line. Recompute prices using your own records.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct OrderItem {
+    /// Merchant-defined item identifier.
+    pub product_retailer_id: crate::ProductRetailerId,
+    /// Requested quantity.
+    pub quantity: u64,
+    /// Exact JSON number. Convert its string representation to your decimal type.
+    pub item_price: serde_json::Number,
+    /// Reported currency code.
+    pub currency: String,
+}
+
+/// Untrusted data submitted through a WhatsApp Flow.
+#[derive(Clone)]
+pub struct FlowResponse(Value);
+
+impl FlowResponse {
+    /// Returns the correlation token, if present. A token alone does not authorize an action.
+    pub fn token(&self) -> Option<&str> {
+        self.0["flow_token"].as_str()
+    }
+
+    /// Returns the submitted object, including its token. Treat it as sensitive.
+    pub fn data(&self) -> &Value {
+        &self.0
+    }
+
+    /// Decodes the submitted object without exposing field values in errors.
+    pub fn deserialize<T: DeserializeOwned>(&self) -> Result<T, crate::Error> {
+        T::deserialize(&self.0).map_err(|_| crate::Error::InvalidWebhookPayload)
+    }
 }
 
 /// A reference to media received from a user.
@@ -369,6 +452,11 @@ impl<'de> Deserialize<'de> for IncomingMessage {
 }
 
 impl IncomingMessage {
+    pub(super) fn bind_catalog(&mut self, account: &crate::BusinessAccountId) {
+        if let IncomingContent::Order(order) = &mut self.content {
+            order.catalog_id.bind(account);
+        }
+    }
     pub(super) fn bind_media(&mut self, phone: &PhoneNumberId) {
         let media = match &mut self.content {
             IncomingContent::Image(payload) | IncomingContent::Video(payload) => &mut payload.media,
@@ -416,6 +504,21 @@ fn content(raw: &Value) -> serde_json::Result<IncomingContent> {
         Some("location") => Location(field(raw, "location")?),
         Some("contacts") => Contacts(field(raw, "contacts")?),
         Some("reaction") => Reaction(field(raw, "reaction")?),
+        Some("order") => Order(field(raw, "order")?),
+        Some("interactive")
+            if raw["interactive"]["type"] == "nfm_reply"
+                && raw["interactive"]["nfm_reply"]["name"] == "flow" =>
+        {
+            let encoded = raw["interactive"]["nfm_reply"]["response_json"]
+                .as_str()
+                .ok_or_else(|| Error::missing_field("response_json"))?;
+            let data: Value = serde_json::from_str(encoded)
+                .map_err(|_| Error::custom("invalid Flow response"))?;
+            if !data.is_object() {
+                return Err(Error::custom("expected a Flow response object"));
+            }
+            Flow(FlowResponse(data))
+        }
         Some("interactive") => InteractiveReply(interactive(raw)?),
         Some("button") => TemplateQuickReply(field(raw, "button")?),
         _ => return Err(Error::custom("unsupported WhatsApp message type")),

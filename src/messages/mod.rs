@@ -13,7 +13,10 @@ pub use contact::{
     Contact, ContactAddress, ContactEmail, ContactName, ContactOrganization, ContactPhone,
     ContactUrl,
 };
-pub use interactive::{ButtonHeader, ButtonMessage, InteractiveMessage, ListMessage, ListSection};
+pub use interactive::{
+    ButtonHeader, ButtonMessage, CatalogMessage, FlowMessage, InteractiveMessage, ListMessage,
+    ListSection, ProductListMessage, ProductMessage, ProductSection,
+};
 pub use location_reaction::{LocationMessage, ReactionMessage};
 pub use media::{AudioMessage, DocumentMessage, ImageMessage, MediaSource, VideoMessage};
 pub use response::{AcceptedMessage, ReadResponse, SendResponse, WhatsAppContact};
@@ -74,7 +77,7 @@ pub enum Message {
         /// Reaction payload.
         reaction: ReactionMessage,
     },
-    /// Reply buttons, a selectable list, or a location request.
+    /// Reply buttons, a list, a location request, commerce, or a Flow invitation.
     Interactive {
         /// Interactive payload.
         interactive: InteractiveMessage,
@@ -209,7 +212,11 @@ impl Message {
         }
     }
 
-    pub(crate) fn validate(&self, phone: &PhoneNumberId) -> Result<(), Error> {
+    pub(crate) fn validate(
+        &self,
+        phone: &PhoneNumberId,
+        account: Option<&crate::BusinessAccountId>,
+    ) -> Result<(), Error> {
         match self {
             Self::Text { text }
                 if text.body.trim().is_empty() || text.body.chars().count() > 4096 =>
@@ -235,7 +242,7 @@ impl Message {
                 contacts.iter().try_for_each(Contact::validate)
             }
             Self::Reaction { reaction } => reaction.validate(),
-            Self::Interactive { interactive } => interactive.validate(phone),
+            Self::Interactive { interactive } => interactive.validate(phone, account),
         }
     }
 }

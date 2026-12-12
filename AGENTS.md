@@ -26,6 +26,10 @@
   database for the ignored PostgreSQL test. See [the reliability guide](docs/reliability.md).
 - Build and inspect the crate locally. Get explicit authorization before any publish or push.
 
+- Keep Graph cursors bound to their connection and query. Never follow pagination or preview links.
+- Keep the synchronous Flow endpoint separate from webhook jobs. Verify signed bytes and claim each key/IV digest before replying.
+- Preserve decimal order prices and treat Flow submissions as untrusted input.
+
 ## Validation
 
 Run the same matrix as the CI workflow.
@@ -47,6 +51,10 @@ cargo test --locked --no-default-features --features queue,webhooks
 cargo test --locked --no-default-features --features durable-inbox
 cargo test --locked --no-default-features --features delivery-tracking
 cargo test --locked --no-default-features --features notifications
+cargo test --locked --no-default-features --features management
+cargo test --locked --no-default-features --features management,testing
+cargo test --locked --no-default-features --features flow-endpoint
+cargo test --locked --no-default-features --features management,flow-endpoint
 cargo doc --locked --no-deps --all-features
 cargo package --locked
 ```

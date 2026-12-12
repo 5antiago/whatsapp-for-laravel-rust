@@ -1,0 +1,36 @@
+{
+  "version": "7.1",
+  "screens": [
+    {
+      "id": "FEEDBACK",
+      "title": "How did we do?",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "form",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "comments",
+                "label": "Your feedback",
+                "required": true
+              },
+              {
+                "type": "Footer",
+                "label": "Send",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": { "comments": "${form.comments}" }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

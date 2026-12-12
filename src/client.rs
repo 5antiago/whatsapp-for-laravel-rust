@@ -18,8 +18,8 @@ use crate::{
 /// A cloneable client for one authenticated WhatsApp Cloud API connection.
 #[derive(Clone)]
 pub struct WhatsAppClient {
-    connection: Arc<Connection>,
-    transport: Arc<Transport>,
+    pub(crate) connection: Arc<Connection>,
+    pub(crate) transport: Arc<Transport>,
     member: Option<Membership>,
 }
 
@@ -37,6 +37,11 @@ pub(crate) struct ConfiguredClient {
 impl ConfiguredClient {
     pub(crate) fn phone_number_id(&self) -> &PhoneNumberId {
         &self.connection.phone_number_id
+    }
+
+    #[cfg(feature = "webhooks")]
+    pub(crate) fn business_account_id(&self) -> Option<&BusinessAccountId> {
+        self.connection.business_account_id.as_ref()
     }
 
     pub(crate) fn member(
@@ -200,7 +205,7 @@ impl WhatsAppClient {
                 response.status,
                 &response.body,
                 response.retry_after,
-                &[&self.connection.access_token],
+                &self.connection.secrets(),
             ));
         }
 
@@ -359,7 +364,10 @@ impl Recipient {
     }
 
     async fn send_message(self, message: Message) -> Result<SendOutcome, Error> {
-        message.validate(self.client.phone_number_id())?;
+        message.validate(
+            self.client.phone_number_id(),
+            self.client.business_account_id(),
+        )?;
         self.send_prepared(&message).await
     }
 

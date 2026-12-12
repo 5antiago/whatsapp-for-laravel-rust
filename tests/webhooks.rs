@@ -582,3 +582,145 @@ async fn rich_event_resolves_the_originating_phone_and_checks_the_business_accou
     })
     .await;
 }
+
+fn business_changes(body: &str) -> Vec<WebhookEvent> {
+    let bytes = body.as_bytes();
+    VerifiedWebhook::from_signed_body(APP_SECRET, &signatures(bytes), bytes)
+        .unwrap()
+        .into_events()
+        .collect()
+}
+
+#[test]
+fn customers_submit_exact_order_amounts_and_typed_flow_responses() {
+    let body = r#"{"object":"whatsapp_business_account","entry":[{"id":"100","changes":[
+      {"field":"messages","value":{"messages":[
+        {"type":"order","from":"16505551234","timestamp":"1","id":"wamid.o","order":{
+          "catalog_id":"543","text":"two please","product_items":[{"product_retailer_id":"SKU-1",
+          "quantity":2,"item_price":12345678901234567890.123450,"currency":"ARS"}]}},
+        {"type":"interactive","from":"16505551234","timestamp":"2","id":"wamid.f","context":{"id":"wamid.parent"},
+          "interactive":{"type":"nfm_reply","nfm_reply":{"name":"flow","body":"Sent",
+            "response_json":"{\"flow_token\":\"private\",\"rating\":4}"}}},
+        {"type":"text","from":"16505551234","timestamp":"3","id":"wamid.q","text":{"body":"Stock?"},
+          "context":{"referred_product":{"catalog_id":"543","product_retailer_id":"SKU-1"}}},
+        {"type":"text","from":"16505551234","timestamp":"4","id":"wamid.x","text":{"body":"Other"},
+          "context":{"referred_product":{"future":true}}}
+      ]}}
+    ]}]}"#;
+    let events = business_changes(body);
+    let [
+        WebhookEvent::Received(order),
+        WebhookEvent::Received(flow),
+        WebhookEvent::Received(question),
+        WebhookEvent::Received(other),
+    ] = &events[..]
+    else {
+        panic!("expected four customer messages")
+    };
+    let order = order.message.order().unwrap();
+    assert_eq!(order.catalog_id.as_str(), "543");
+    assert_eq!(order.text.as_deref(), Some("two please"));
+    let line = &order.product_items[0];
+    assert_eq!(line.quantity, 2);
+    assert_eq!(line.currency, "ARS");
+    assert_eq!(line.item_price.to_string(), "12345678901234567890.123450");
+    assert_eq!(line.product_retailer_id.as_str(), "SKU-1");
+    assert_eq!(
+        question
+            .message
+            .referred_product()
+            .unwrap()
+            .product_retailer_id
+            .as_str(),
+        "SKU-1"
+    );
+    assert!(other.message.referred_product().is_none());
+    assert_eq!(
+        other.message.raw()["context"]["referred_product"]["future"],
+        true
+    );
+    assert_eq!(
+        flow.message.original_message_id().unwrap().as_str(),
+        "wamid.parent"
+    );
+    #[derive(serde::Deserialize)]
+    struct Feedback {
+        rating: u8,
+    }
+    let response = flow.message.flow_response().unwrap();
+    assert_eq!(response.token(), Some("private"));
+    assert_eq!(response.deserialize::<Feedback>().unwrap().rating, 4);
+    assert!(
+        !response
+            .deserialize::<u8>()
+            .unwrap_err()
+            .to_string()
+            .contains("private")
+    );
+    assert!(matches!(
+        &business_changes(&body.replace("4}", "}"))[1],
+        WebhookEvent::UnknownMessage(_)
+    ));
+}
+
+#[test]
+fn account_changes_keep_future_values_and_unknown_fields_without_a_phone() {
+    let events = business_changes(
+        r#"{"object":"whatsapp_business_account","entry":[{"id":"100","time":123,"changes":[
+      {"field":"message_template_status_update","value":{"message_template_id":41,"event":"REJECTED","reason":"OTHER"}},
+      {"field":"message_template_quality_update","value":{"message_template_id":"42","new_quality_score":"FUTURE"}},
+      {"field":"template_category_update","value":{"message_template_id":43,"new_category":"UTILITY","correct_category":"MARKETING"}},
+      {"field":"message_template_components_update","value":{"message_template_id":44,"message_template_element":"Hello"}},
+      {"field":"phone_number_quality_update","value":{"event":"THROUGHPUT_UPGRADE","display_phone_number":"15550783881"}},
+      {"field":"business_capability_update","value":{"max_phone_numbers_per_waba":25}},
+      {"field":"account_update","value":{"event":"FUTURE"}},
+      {"field":"flows","value":{"flow_id":"45","event":"ENDPOINT_ERROR_RATE","alert_state":"ACTIVATED","extra":true}},
+      {"field":"flows","value":{"event":"INCOMPLETE"}}
+    ]}]}"#,
+    );
+    assert!(
+        matches!(&events[0],WebhookEvent::TemplateStatusUpdated(e) if e.status=="REJECTED" && e.template_id.as_str()=="41" && e.business_account_id.as_str()=="100" && e.time==Some(123))
+    );
+    assert!(
+        matches!(&events[1],WebhookEvent::TemplateQualityUpdated(e) if e.new_quality_score=="FUTURE")
+    );
+    assert!(
+        matches!(&events[2],WebhookEvent::TemplateCategoryUpdated(e) if e.correct_category.as_deref()==Some("MARKETING"))
+    );
+    assert!(
+        matches!(&events[3],WebhookEvent::TemplateComponentsUpdated(e) if e.body.as_deref()==Some("Hello"))
+    );
+    assert!(
+        matches!(&events[4],WebhookEvent::PhoneNumberQualityUpdated(e) if e.event=="THROUGHPUT_UPGRADE")
+    );
+    assert!(
+        matches!(&events[5],WebhookEvent::BusinessCapabilityUpdated(e) if e.max_phone_numbers_per_waba==Some(25))
+    );
+    assert!(matches!(&events[6],WebhookEvent::AccountUpdated(e) if e.event=="FUTURE"));
+    assert!(
+        matches!(&events[7],WebhookEvent::FlowUpdated(e) if e.flow_id.as_str()=="45" && e.raw["value"]["extra"]==true)
+    );
+    assert!(matches!(&events[8], WebhookEvent::UnknownWebhook(_)));
+}
+
+#[laravel::test]
+async fn managed_account_changes_must_belong_to_a_configured_waba() {
+    let app = webhook_app(Env::from_iter([
+        ("WHATSAPP_WEBHOOK_ENABLED", "true"),
+        ("WHATSAPP_WEBHOOK_PATH", PATH),
+        ("WHATSAPP_APP_SECRET", APP_SECRET),
+        ("WHATSAPP_VERIFY_TOKEN", VERIFY_TOKEN),
+        ("WHATSAPP_ACCESS_TOKEN", "example"),
+        ("WHATSAPP_PHONE_NUMBER_ID", "200"),
+        ("WHATSAPP_BUSINESS_ACCOUNT_ID", "100"),
+        ("WHATSAPP_API_VERSION", "v27.0"),
+    ]));
+    let body = r#"{"object":"whatsapp_business_account","entry":[{"id":"100","changes":[{"field":"account_update","value":{"event":"TEST"}}]}]}"#;
+    post(&app, body, &signatures(body.as_bytes()))
+        .await
+        .assert_ok();
+    let other = body.replace("100", "101");
+    post(&app, other.clone(), &signatures(other.as_bytes()))
+        .await
+        .assert_status(500);
+}

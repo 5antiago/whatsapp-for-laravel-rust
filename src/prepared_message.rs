@@ -20,7 +20,7 @@ impl PreparedMessage {
             .connection_name()
             .ok_or(Error::UnknownConnection)?
             .to_owned();
-        message.validate(client.phone_number_id())?;
+        message.validate(client.phone_number_id(), client.business_account_id())?;
         let payload = serde_json::to_value(message).map_err(|_| Error::Serialization)?;
         Ok(Self {
             connection,

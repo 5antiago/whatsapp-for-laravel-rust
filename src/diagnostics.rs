@@ -29,6 +29,13 @@ async fn doctor(
         connections.len(),
         whatsapp.webhook_enabled,
     ));
+    #[cfg(feature = "management")]
+    if let Ok(client) = connections.default_connection() {
+        console.line(format!(
+            "Default WhatsApp business account configured: {}. Remote permissions unchecked.",
+            client.business_account_id().is_some()
+        ));
+    }
     if whatsapp.webhook_enabled {
         console.line("Webhook signing secret and subscription token are configured.");
     }

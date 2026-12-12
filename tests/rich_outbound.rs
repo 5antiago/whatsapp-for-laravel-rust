@@ -415,3 +415,157 @@ async fn documented_boundaries_and_video_document_button_headers_are_accepted() 
         json!({"type": "document", "document": {"id": MEDIA_ID}})
     );
 }
+
+#[laravel::test(app = app)]
+async fn commerce_sends_use_the_selected_phone_without_catalog_lookups() {
+    use whatsapp_for_laravel_rust::{
+        ButtonParameter, CatalogId, ProductRetailerId, ProductSection,
+    };
+    let http = client::fake()
+        .with(URL, json!({"messages":[{"id":"wamid.accepted"}]}))
+        .prevent_stray_requests();
+    let client = whatsapp().await.unwrap();
+    let cat = CatalogId::new("1234").unwrap();
+    let sku = ProductRetailerId::new("SKU-100").unwrap();
+    let section = ProductSection::new("Plants").product(sku.clone());
+    let messages: [Message; 5] = [
+        Message::product(cat.clone(), sku.clone()).into(),
+        Message::products(cat)
+            .header("Shop")
+            .body("Pick")
+            .section(section.clone())
+            .into(),
+        Message::catalog("See our catalog")
+            .thumbnail(sku.clone())
+            .into(),
+        Message::template("special", "en_US")
+            .button(
+                0,
+                ButtonParameter::Products {
+                    thumbnail_product_retailer_id: sku.clone(),
+                    sections: vec![section],
+                },
+            )
+            .into(),
+        Message::template("catalog", "en_US")
+            .button(0, ButtonParameter::Catalog(sku))
+            .into(),
+    ];
+    for message in messages {
+        client.to(RECIPIENT).send(message).await.unwrap();
+    }
+    http.assert_sent_count(5);
+    let requests = http.sent();
+    let sections = json!([{"title":"Plants","product_items":[{"product_retailer_id":"SKU-100"}]}]);
+    assert_eq!(
+        requests[0].data()["interactive"],
+        json!({"type":"product","action":{"catalog_id":"1234","product_retailer_id":"SKU-100"}})
+    );
+    assert_eq!(
+        requests[1].data()["interactive"],
+        json!({"type":"product_list","header":{"type":"text","text":"Shop"},"body":{"text":"Pick"},"action":{"catalog_id":"1234","sections":sections}})
+    );
+    assert_eq!(
+        requests[2].data()["interactive"],
+        json!({"type":"catalog_message","body":{"text":"See our catalog"},"action":{"name":"catalog_message","parameters":{"thumbnail_product_retailer_id":"SKU-100"}}})
+    );
+    assert_eq!(
+        requests[3].data()["template"]["components"][0],
+        json!({"type":"button","index":0,"sub_type":"mpm","parameters":[{"type":"action","action":{"thumbnail_product_retailer_id":"SKU-100","sections":sections}}]})
+    );
+    assert_eq!(
+        requests[4].data()["template"]["components"][0]["sub_type"],
+        "CATALOG"
+    );
+}
+
+#[laravel::test(app = app)]
+async fn flow_messages_keep_launch_actions_and_targets_exclusive() {
+    use whatsapp_for_laravel_rust::{ButtonParameter, FlowId};
+    let http = client::fake()
+        .with(URL, json!({"messages":[{"id":"wamid.accepted"}]}))
+        .prevent_stray_requests();
+    let client = whatsapp().await.unwrap();
+    client
+        .to(RECIPIENT)
+        .send(
+            Message::flow(FlowId::new("8765").unwrap())
+                .body("Feedback")
+                .cta("Go")
+                .draft()
+                .token("opaque")
+                .navigate_with("START", json!({"day":1})),
+        )
+        .await
+        .unwrap();
+    client
+        .to(RECIPIENT)
+        .send(
+            Message::flow_named("feedback")
+                .body("Feedback")
+                .cta("Go")
+                .navigate("OLD")
+                .data_exchange(),
+        )
+        .await
+        .unwrap();
+    client
+        .to(RECIPIENT)
+        .send(Message::template("feedback", "en_US").button(
+            0,
+            ButtonParameter::Flow {
+                flow_token: "opaque".into(),
+                flow_action_data: None,
+            },
+        ))
+        .await
+        .unwrap();
+    let requests = http.sent();
+    assert_eq!(
+        requests[0].data()["interactive"],
+        json!({"type":"flow","body":{"text":"Feedback"},"action":{"name":"flow","parameters":{"flow_id":"8765","flow_message_version":"3","mode":"draft","flow_cta":"Go","flow_token":"opaque","flow_action":"navigate","flow_action_payload":{"screen":"START","data":{"day":1}}}}})
+    );
+    assert_eq!(
+        requests[1].data()["interactive"]["action"]["parameters"],
+        json!({"flow_name":"feedback","flow_message_version":"3","mode":"published","flow_cta":"Go","flow_action":"data_exchange"})
+    );
+    assert_eq!(
+        requests[2].data()["template"]["components"][0]["parameters"],
+        json!([{"type":"action","action":{"flow_token":"opaque"}}])
+    );
+}
+
+#[laravel::test(app = app)]
+async fn invalid_product_and_flow_messages_fail_before_io() {
+    use whatsapp_for_laravel_rust::{CatalogId, ProductRetailerId, ProductSection};
+    let http = client::fake().prevent_stray_requests();
+    let client = whatsapp().await.unwrap();
+    let mut section = ProductSection::new("Plants");
+    for i in 0..31 {
+        section = section.product(ProductRetailerId::new(format!("sku-{i}")).unwrap());
+    }
+    let products = Message::products(CatalogId::new("1234").unwrap()).body("Pick");
+    let flow = Message::flow_named("feedback").body("Survey");
+    let invalid: Vec<Message> = vec![
+        products.clone().section(section.clone()).into(),
+        products.clone().header("Shop").section(section).into(),
+        products
+            .header("Shop")
+            .section(ProductSection::new("Empty"))
+            .into(),
+        Message::catalog("a".repeat(1025)).into(),
+        flow.clone().into(),
+        flow.clone()
+            .cta("Go")
+            .navigate_with("START", json!({}))
+            .into(),
+        flow.cta("Go").token(" ").into(),
+    ];
+    for message in invalid {
+        assert!(matches!(
+            client.to(RECIPIENT).send(message).await,
+            Err(Error::InvalidMessage(_))
+        ));
+    }
+    http.assert_sent_count(0);
+}

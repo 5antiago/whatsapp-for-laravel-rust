@@ -96,7 +96,8 @@ impl Media<'_> {
             .map(|expected| Ok::<_, Error>((Sha256::new(), decode_sha256(expected)?)))
             .transpose()?;
         let url = metadata.url.as_url();
-        let secrets = [self.connection.access_token.as_str(), url.as_str()];
+        let [token, extra] = self.connection.secrets();
+        let secrets = [token, extra, url.as_str()];
         let mut response = self.open(Method::GET, url, Request::Empty, "*/*").await?;
         match response.status {
             200 => {}

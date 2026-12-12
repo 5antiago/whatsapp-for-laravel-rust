@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
-use super::MediaSource;
+use super::{MediaSource, ProductSection};
+use crate::ProductRetailerId;
 use crate::{Error, PhoneNumberId};
 use serde::Serialize;
+use serde_json::Value;
 
 /// An approved template with typed header, body, and dynamic button components.
 #[derive(Clone, Serialize)]
@@ -68,11 +70,42 @@ impl TemplateMessage {
 
     /// Sets a dynamic button parameter at the template's zero-based button index.
     pub fn button(mut self, index: u8, parameter: ButtonParameter) -> Self {
-        let index = index.to_string();
         self.components.retain(|component| {
-            !matches!(component, Component::Button { index: previous, .. } if previous == &index)
+            !matches!(component, Component::Button { index: previous, .. } if previous.number() == index)
         });
         let (sub_type, parameter) = match parameter {
+            ButtonParameter::Catalog(thumbnail_product_retailer_id) => (
+                ButtonKind::Catalog,
+                ButtonValue::Action {
+                    action: Action::Catalog {
+                        thumbnail_product_retailer_id,
+                    },
+                },
+            ),
+            ButtonParameter::Products {
+                thumbnail_product_retailer_id,
+                sections,
+            } => (
+                ButtonKind::Mpm,
+                ButtonValue::Action {
+                    action: Action::Products {
+                        thumbnail_product_retailer_id,
+                        sections,
+                    },
+                },
+            ),
+            ButtonParameter::Flow {
+                flow_token,
+                flow_action_data,
+            } => (
+                ButtonKind::Flow,
+                ButtonValue::Action {
+                    action: Action::Flow {
+                        flow_token,
+                        flow_action_data,
+                    },
+                },
+            ),
             ButtonParameter::Url(text) => (ButtonKind::Url, ButtonValue::Text { text }),
             ButtonParameter::QuickReply(payload) => {
                 (ButtonKind::QuickReply, ButtonValue::Payload { payload })
@@ -83,7 +116,11 @@ impl TemplateMessage {
             ),
         };
         self.components.push(Component::Button {
-            index,
+            index: if matches!(sub_type, ButtonKind::Catalog | ButtonKind::Mpm) {
+                ButtonIndex::Number(index)
+            } else {
+                ButtonIndex::Text(index)
+            },
             sub_type,
             parameters: [parameter],
         });
@@ -132,11 +169,12 @@ impl TemplateMessage {
                 Component::Button {
                     index, parameters, ..
                 } => {
-                    if index.len() > 1 || parameters[0].value().trim().is_empty() {
+                    if index.number() > 9 {
                         return Err(Error::InvalidMessage(
                             "template button parameters require a nonempty value and an index from 0 to 9",
                         ));
                     }
+                    parameters[0].validate(index.number())?;
                     continue;
                 }
             };
@@ -186,10 +224,29 @@ enum Component {
         parameters: Vec<TemplateParameter>,
     },
     Button {
-        index: String,
+        index: ButtonIndex,
         sub_type: ButtonKind,
         parameters: [ButtonValue; 1],
     },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum ButtonIndex {
+    Number(u8),
+    Text(#[serde(serialize_with = "index_text")] u8),
+}
+
+impl ButtonIndex {
+    fn number(&self) -> u8 {
+        match *self {
+            Self::Number(i) | Self::Text(i) => i,
+        }
+    }
+}
+
+fn index_text<S: serde::Serializer>(value: &u8, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
 }
 
 /// Dynamic template parameter values for header and body components.
@@ -346,6 +403,22 @@ pub enum ButtonParameter {
     QuickReply(String),
     /// A coupon code for a copy-code button.
     CopyCode(String),
+    /// Thumbnail for a catalog template at index zero.
+    Catalog(ProductRetailerId),
+    /// Multi-product template button at index zero.
+    Products {
+        /// Product used for the thumbnail.
+        thumbnail_product_retailer_id: ProductRetailerId,
+        /// Sections from the connected catalog.
+        sections: Vec<ProductSection>,
+    },
+    /// Approved Flow button.
+    Flow {
+        /// Opaque correlation token without credentials or personal data.
+        flow_token: String,
+        /// Optional initial data for navigation.
+        flow_action_data: Option<Value>,
+    },
 }
 
 #[derive(Clone, Serialize)]
@@ -354,6 +427,10 @@ enum ButtonKind {
     Url,
     QuickReply,
     CopyCode,
+    #[serde(rename = "CATALOG")]
+    Catalog,
+    Mpm,
+    Flow,
 }
 
 #[derive(Clone, Serialize)]
@@ -362,14 +439,66 @@ enum ButtonValue {
     Text { text: String },
     Payload { payload: String },
     CouponCode { coupon_code: String },
+    Action { action: Action },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum Action {
+    Catalog {
+        thumbnail_product_retailer_id: ProductRetailerId,
+    },
+    Products {
+        thumbnail_product_retailer_id: ProductRetailerId,
+        sections: Vec<ProductSection>,
+    },
+    Flow {
+        flow_token: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        flow_action_data: Option<Value>,
+    },
 }
 
 impl ButtonValue {
-    fn value(&self) -> &str {
-        match self {
+    fn validate(&self, index: u8) -> Result<(), Error> {
+        let value = match self {
             Self::Text { text } => text,
             Self::Payload { payload } => payload,
             Self::CouponCode { coupon_code } => coupon_code,
+            Self::Action {
+                action:
+                    Action::Flow {
+                        flow_token,
+                        flow_action_data,
+                    },
+            } => {
+                if flow_action_data
+                    .as_ref()
+                    .is_some_and(|v| !matches!(v,Value::Object(map) if !map.is_empty()))
+                {
+                    return Err(Error::InvalidMessage(
+                        "Flow action data must be a nonempty object",
+                    ));
+                }
+                flow_token
+            }
+            Self::Action { .. } if index != 0 => {
+                return Err(Error::InvalidMessage(
+                    "commerce templates require button index zero",
+                ));
+            }
+            Self::Action {
+                action: Action::Products { sections, .. },
+            } => return ProductSection::validate_all(sections),
+            Self::Action {
+                action: Action::Catalog { .. },
+            } => return Ok(()),
+        };
+        if value.trim().is_empty() {
+            return Err(Error::InvalidMessage(
+                "template button parameters require a nonempty value",
+            ));
         }
+        Ok(())
     }
 }

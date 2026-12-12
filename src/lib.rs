@@ -1,4 +1,7 @@
-//! Typed WhatsApp Cloud API messaging, media, and verified webhooks for Laravel Rust.
+//! Typed WhatsApp Cloud API messaging, commerce, Flows and verified webhooks for Laravel Rust.
+//!
+//! Enable `management` for account and phone operations or `flow-endpoint`
+//! for synchronous encrypted data exchange. Outbound builders need neither feature.
 //!
 //! ```no_run
 //! use whatsapp_for_laravel_rust::{Message, WhatsAppServiceProvider, whatsapp};
@@ -22,6 +25,17 @@
 #[doc = include_str!("../README.md")]
 mod readme_examples {}
 
+#[cfg(feature = "flow-endpoint")]
+pub mod flow_endpoint;
+#[cfg(feature = "management")]
+pub mod management;
+pub use messages::{
+    CatalogMessage, FlowMessage, ProductListMessage, ProductMessage, ProductSection,
+};
+pub use types::{
+    ApplicationId, BusinessPortfolioId, CatalogId, FlowId, ProductRetailerId, TemplateId,
+    UploadHandle,
+};
 mod client;
 mod config;
 mod connection;

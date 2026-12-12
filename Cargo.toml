@@ -1,6 +1,6 @@
 [package]
 name = "whatsapp-for-laravel-rust"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -14,7 +14,9 @@ categories = ["api-bindings", "web-programming"]
 
 [features]
 default = ["media", "webhooks"]
-webhooks = ["dep:hex", "dep:hmac", "dep:sha2", "dep:subtle", "dep:serde_urlencoded"]
+management = ["dep:tokio"]
+flow-endpoint = ["webhooks", "dep:tokio", "dep:base64", "dep:aws-lc-rs", "dep:aes-gcm", "dep:zeroize"]
+webhooks = ["serde_json/arbitrary_precision", "dep:hex", "dep:hmac", "dep:sha2", "dep:subtle", "dep:serde_urlencoded"]
 media = ["dep:base64", "dep:hex", "dep:sha2", "dep:tempfile", "dep:tokio"]
 testing = []
 queue = ["laravel/database-sqlite"]
@@ -23,6 +25,9 @@ delivery-tracking = ["laravel/database-postgres", "laravel/database-sqlite"]
 notifications = []
 
 [dependencies]
+aws-lc-rs = { version = "1.20", features = ["prebuilt-nasm"], optional = true }
+aes-gcm = { version = "0.11", features = ["zeroize"], optional = true }
+zeroize = { version = "1", optional = true }
 laravel = { package = "laravel-rust", version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -50,3 +55,8 @@ required-features = ["media", "webhooks"]
 name = "reliability"
 path = "examples/reliability/main.rs"
 required-features = ["durable-inbox", "delivery-tracking", "notifications"]
+
+[[example]]
+name = "business"
+path = "examples/business/main.rs"
+required-features = ["management", "webhooks", "testing"]

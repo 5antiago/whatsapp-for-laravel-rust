@@ -24,6 +24,22 @@ pub enum WebhookEvent {
     Read(MessageRead),
     /// The outgoing message failed.
     Failed(MessageFailed),
+    /// Dispatches [crate::events::TemplateStatusUpdated].
+    TemplateStatusUpdated(crate::events::TemplateStatusUpdated),
+    /// Dispatches [crate::events::TemplateQualityUpdated].
+    TemplateQualityUpdated(crate::events::TemplateQualityUpdated),
+    /// Dispatches [crate::events::TemplateCategoryUpdated].
+    TemplateCategoryUpdated(crate::events::TemplateCategoryUpdated),
+    /// Dispatches [crate::events::TemplateComponentsUpdated].
+    TemplateComponentsUpdated(crate::events::TemplateComponentsUpdated),
+    /// Dispatches [crate::events::AccountUpdated].
+    AccountUpdated(crate::events::AccountUpdated),
+    /// Dispatches [crate::events::BusinessCapabilityUpdated].
+    BusinessCapabilityUpdated(crate::events::BusinessCapabilityUpdated),
+    /// Dispatches [crate::events::PhoneNumberQualityUpdated].
+    PhoneNumberQualityUpdated(crate::events::PhoneNumberQualityUpdated),
+    /// Dispatches [crate::events::FlowUpdated].
+    FlowUpdated(crate::events::FlowUpdated),
     /// An unrecognized or unsupported incoming message.
     UnknownMessage(UnknownMessageReceived),
     /// An unrecognized change, envelope object, status, or malformed item.
@@ -38,8 +54,43 @@ impl WebhookEvent {
         if laravel::context::Context::current().is_none() {
             return Err(Error::ApplicationScope.into());
         }
+        let account = match &self {
+            Self::TemplateStatusUpdated(change) => Some(&change.business_account_id),
+            Self::TemplateQualityUpdated(change) => Some(&change.business_account_id),
+            Self::TemplateCategoryUpdated(change) => Some(&change.business_account_id),
+            Self::TemplateComponentsUpdated(change) => Some(&change.business_account_id),
+            Self::AccountUpdated(change) => Some(&change.business_account_id),
+            Self::BusinessCapabilityUpdated(change) => Some(&change.business_account_id),
+            Self::PhoneNumberQualityUpdated(change) => Some(&change.business_account_id),
+            Self::FlowUpdated(change) => Some(&change.business_account_id),
+            _ => None,
+        };
+        if let Some(account) = account
+            && !crate::whatsapp_connections()
+                .await?
+                .accepts_account(account)
+        {
+            return Err(Error::WrongBusinessAccount.into());
+        }
         match self {
-            Self::Received(event) => event.dispatch().await,
+            Self::TemplateStatusUpdated(event) => {
+                metrics::counter!("whatsapp.templates.status_updates").increment(1);
+                event.dispatch().await
+            }
+            Self::TemplateQualityUpdated(event) => event.dispatch().await,
+            Self::TemplateCategoryUpdated(event) => event.dispatch().await,
+            Self::TemplateComponentsUpdated(event) => event.dispatch().await,
+            Self::AccountUpdated(event) => event.dispatch().await,
+            Self::BusinessCapabilityUpdated(event) => event.dispatch().await,
+            Self::PhoneNumberQualityUpdated(event) => event.dispatch().await,
+            Self::FlowUpdated(event) => event.dispatch().await,
+
+            Self::Received(event) => {
+                if event.message.order().is_some() {
+                    metrics::counter!("whatsapp.orders.received").increment(1);
+                }
+                event.dispatch().await
+            }
             Self::Sent(event) => event.dispatch().await,
             Self::Delivered(event) => event.dispatch().await,
             Self::Read(event) => event.dispatch().await,
@@ -128,7 +179,14 @@ impl VerifiedWebhook {
                 continue;
             };
             for change in changes {
-                decode_change(object, account.clone(), change, &mut events, event_limit)?;
+                decode_change(
+                    object,
+                    account.clone(),
+                    entry["time"].as_u64(),
+                    change,
+                    &mut events,
+                    event_limit,
+                )?;
             }
         }
         Ok(Self { events })
@@ -158,6 +216,7 @@ fn normalize_unknown(
         field,
         metadata,
         contacts: Arc::default(),
+        time: None,
         kind: EventKind::Unknown,
         raw,
     }
@@ -180,6 +239,7 @@ pub(super) fn unknown(
 fn decode_change(
     object: &str,
     account: Option<BusinessAccountId>,
+    time: Option<u64>,
     change: &Value,
     events: &mut Vec<NormalizedEvent>,
     event_limit: usize,
@@ -191,12 +251,18 @@ fn decode_change(
     let statuses = value.get("statuses").and_then(Value::as_array);
     if field != Some("messages") || messages.is_none() && statuses.is_none() {
         check_event_capacity(events.len(), 1, event_limit)?;
-        events.push(normalize_unknown(
+        let mut normalized = normalize_unknown(
             object.to_owned(),
             field.map(str::to_owned),
             metadata,
             change.clone(),
-        ));
+        );
+        if let (Some(account), Some(field)) = (&normalized.metadata.business_account_id, field)
+            && super::management::decode(account, time, field, change).is_some()
+        {
+            normalized.time = time;
+        }
+        events.push(normalized);
         return Ok(());
     }
     let item_count = messages.map_or(0, Vec::len) + statuses.map_or(0, Vec::len);
@@ -225,6 +291,7 @@ fn decode_change(
             field: Some("messages".to_owned()),
             metadata: metadata.clone(),
             contacts: Arc::clone(&contacts),
+            time: None,
             kind,
             raw: raw.clone(),
         }));
@@ -261,6 +328,9 @@ pub(super) fn decode_message(
     {
         if let Some(phone) = &metadata.phone_number_id {
             message.bind_media(phone);
+        }
+        if let Some(account) = &metadata.business_account_id {
+            message.bind_catalog(account);
         }
         return WebhookEvent::Received(MessageReceived {
             metadata,

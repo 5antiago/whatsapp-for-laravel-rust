@@ -25,7 +25,7 @@ validate the local payload and serialize Meta's wire format. The client selects 
 endpoint, and credentials and decodes the result. The provider owns Laravel composition.
 Meta owns decisions about template approval, the customer service window, and account permissions.
 
-Within a Laravel context, the client uses the framework's pooled HTTP client. Laravel 0.2
+Within a Laravel context, the client uses the framework's pooled HTTP client. Laravel Rust 0.3
 requires an active context even for its dedicated client. Clients constructed outside Laravel
 can lazily build a pooled transport through Laravel's public Reqwest re-export. A provider
 client or a client constructed in scope returns an error if it loses scope. This keeps those
@@ -34,11 +34,34 @@ share the wire format and error mapping, disable retries and redirects, and can 
 against an application fake or a loopback endpoint. Laravel's global resolver is asynchronous,
 so the helper is `whatsapp().await?`. [Laravel HTTP client](https://laravel.com/rust/docs/http-client)
 
+## Business management and Flows
+
+The optional management module borrows the selected client. It uses that client's pooled
+transport, deadline, base URL and Graph version. A management token overrides only the
+credential on administrative requests. The provider performs no remote checks or mutations.
+Typed resource methods own Graph paths and query fields. The private Graph adapter caps
+responses, maps remote failures and records duration and failure counts. Cursor continuations
+use a weak reference to the connection and preserve the query and direction. The adapter
+never dereferences paging, asset or preview URLs.
+
+Template definitions, template resources and outbound template messages have distinct types.
+Commerce and Flow invitations pass through the existing message serializer, queue,
+notifications and delivery tracker. Meta decides approval, lifecycle transitions and
+account capabilities. Order lines and Flow submissions carry untrusted values into
+MessageReceived. Management changes can have an account without a phone. The decoder
+retains the normalized change and its optional entry time for worker dispatch.
+
+Encrypted data exchange uses a dedicated application route. The flow_endpoint module
+verifies and decrypts a bounded request, asks the application to claim the key/IV digest,
+invokes the async handler when necessary and encrypts the response. Each trusted route
+selects its own private key. This interface is independent of Graph management and
+the transactional inbox. [Deployment and rotation](flow-endpoint.md)
+
 ## Media transport
 
 The optional media module uses the selected client's transport and Graph version. Under
 Laravel it streams multipart files through `Attachment::from_path`. Binary responses use
-`PendingRequest::stream`. Laravel 0.2 supports paths and bytes for multipart attachments.
+`PendingRequest::stream`. Laravel Rust 0.3 supports paths and bytes for multipart attachments.
 The standalone adapter uses the same Reqwest version through Laravel's facade. Neither
 adapter retries an upload or follows a redirect.
 

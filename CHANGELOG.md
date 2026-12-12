@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Add optional management operations for templates, WABA details, subscribed apps, profiles, phone numbers, catalogs, commerce settings and upload handles. Pagination is explicit and bounded.
+- Add product, catalog and Flow messages, order data, Flow submissions and account-scoped Laravel events. Queued and durable processing retain the existing schema.
+- Manage drafts, Flow JSON, validation, previews, publication and retirement. The optional encrypted endpoint uses a separate synchronous route with an application-supplied replay guard.
+- Keep Laravel Rust 0.3, Rust 1.99 and the default features. See the [release notes](docs/release-0.5.md) and [capability matrix](docs/management.md) for access requirements and provider limitations.
+
 ## 0.4.0
 
 - Require Laravel Rust 0.3. Database access uses `Connection`, `Transaction`, `Query`, and `laravel::db::AssertSqlSafe` in place of `AnyConnection`, `AnyTransaction`, `AnyQuery`, and `laravel::db::sqlx::AssertSqlSafe`.

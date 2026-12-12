@@ -20,6 +20,8 @@ pub(crate) enum EventKind {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct NormalizedEvent {
     pub(super) object: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) time: Option<u64>,
     pub(super) field: Option<String>,
     pub(crate) metadata: WebhookMetadata,
     pub(super) contacts: Arc<[Contact]>,
@@ -34,7 +36,16 @@ impl NormalizedEvent {
             EventKind::Status => {
                 decode_status(&self.object, self.metadata, self.contacts, self.raw)
             }
-            EventKind::Unknown => unknown(self.object, self.field, self.metadata, self.raw),
+            EventKind::Unknown => {
+                if let Some(account) = &self.metadata.business_account_id
+                    && let Some(field) = &self.field
+                    && let Some(change) =
+                        super::management::decode(account, self.time, field, &self.raw)
+                {
+                    return change;
+                }
+                unknown(self.object, self.field, self.metadata, self.raw)
+            }
         }
     }
 
@@ -67,6 +78,12 @@ impl NormalizedEvent {
                         ]),
                     );
                 }
+            }
+            (EventKind::Unknown, _) if self.time.is_some() => {
+                return fingerprint(
+                    &self.metadata,
+                    json!(["change", self.object, self.field, self.time, self.raw]),
+                );
             }
             _ => {}
         }

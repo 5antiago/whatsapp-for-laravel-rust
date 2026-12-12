@@ -1,3 +1,7 @@
+mod business;
+pub use business::{
+    CatalogMessage, FlowMessage, ProductListMessage, ProductMessage, ProductSection,
+};
 use std::collections::HashSet;
 
 use serde::Serialize;
@@ -13,6 +17,10 @@ pub struct InteractiveMessage(InteractiveKind);
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum InteractiveKind {
+    Product(ProductMessage),
+    ProductList(ProductListMessage),
+    CatalogMessage(CatalogMessage),
+    Flow(FlowMessage),
     Button(ButtonMessage),
     List(ListMessage),
     LocationRequestMessage {
@@ -36,8 +44,16 @@ impl InteractiveMessage {
         })
     }
 
-    pub(super) fn validate(&self, phone: &PhoneNumberId) -> Result<(), Error> {
+    pub(super) fn validate(
+        &self,
+        phone: &PhoneNumberId,
+        account: Option<&crate::BusinessAccountId>,
+    ) -> Result<(), Error> {
         match &self.0 {
+            InteractiveKind::Product(message) => message.validate(account),
+            InteractiveKind::ProductList(message) => message.validate(account),
+            InteractiveKind::CatalogMessage(message) => message.validate(),
+            InteractiveKind::Flow(message) => message.validate(phone, account),
             InteractiveKind::Button(buttons) => buttons.validate(phone),
             InteractiveKind::List(list) => list.validate(),
             InteractiveKind::LocationRequestMessage { body, .. } => validate_text(

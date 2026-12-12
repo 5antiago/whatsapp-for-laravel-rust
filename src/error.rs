@@ -7,6 +7,18 @@ use serde_json::Value;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Invalid management input. The request has not been sent.
+    #[cfg(feature = "management")]
+    #[error("invalid WhatsApp management request: {0}")]
+    InvalidManagement(&'static str),
+    /// Meta explicitly returned success=false.
+    #[cfg(feature = "management")]
+    #[error("WhatsApp management operation rejected")]
+    ManagementRejected,
+    /// Invalid page size, missing continuation, repeated cursor or exhausted budget.
+    #[cfg(feature = "management")]
+    #[error("invalid WhatsApp pagination or collection limit")]
+    Pagination,
     /// Environment or connection settings are missing or invalid.
     #[error("invalid WhatsApp configuration: {0}")]
     InvalidConfiguration(&'static str),

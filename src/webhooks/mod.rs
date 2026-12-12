@@ -3,11 +3,12 @@
 mod dispatch;
 mod handlers;
 pub(crate) mod incoming;
+mod management;
 pub(crate) mod normalized;
 mod payload;
 #[cfg(feature = "queue")]
 pub(crate) mod queued;
-mod signature;
+pub(crate) mod signature;
 
 pub use handlers::{receive, verify};
 pub use payload::{VerifiedWebhook, WebhookEvent};

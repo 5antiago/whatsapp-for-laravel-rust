@@ -13,6 +13,9 @@ async fn respond(
 ) -> laravel::Result<()> {
     let client = event.connection(&connections)?;
     let reply = event.reply(&client)?;
+    if event.message.order().is_some() || event.message.flow_response().is_some() {
+        return Ok(());
+    }
     match event.message.content() {
         IncomingContent::InteractiveReply(InteractiveReply::Button(button)) => {
             // The menu's actions are public. Authorize the sender before adding private actions.

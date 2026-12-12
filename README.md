@@ -2,12 +2,12 @@
 
 An expressive, type-safe, and Laravel-native integration for the WhatsApp Cloud API. Built for Rust, designed for Laravel.
 
-Version 0.4 supports Laravel Rust 0.3 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
+Version 0.5 supports Laravel Rust 0.3 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
 
 ## Install and register
 
 ```sh
-cargo add whatsapp-for-laravel-rust
+cargo add whatsapp-for-laravel-rust@0.5
 ```
 
 The Rust import is `whatsapp_for_laravel_rust`. The default profile uses inline webhooks and needs no queue or database. The [reliability guide](docs/reliability.md) covers asynchronous and durable deployments, and the [example app](examples/reliability/README.md) runs them locally.
@@ -361,12 +361,38 @@ async fn exercise_test_scope() -> laravel::Result<()> {
 
 Use `fake.assert_sent_on_connection("sales", predicate).await` for named sends. The built-in fake stores uploads within its application and enforces phone ownership for retrieval and deletion. Use `testing::fake_with` or Laravel's `http::client::fake()` to provide structured error responses or custom endpoints. Package tests use fresh application scopes and loopback servers. [Laravel Rust HTTP fakes](https://laravel.com/rust/docs/http-client#testing)
 
+## Business management and WhatsApp Flows
+
+Enable `management` for templates, account details, profiles, business phones, catalogs and Flows.
+This example reads one page of approved templates from a named connection.
+
+```rust,no_run
+# #[cfg(feature = "management")]
+async fn approved() -> laravel::Result<()> {
+    let sales = whatsapp_for_laravel_rust::whatsapp().await?.connection("sales")?;
+    let page = sales.templates().list()?.status("APPROVED").limit(25).fetch().await?;
+    println!("Approved templates on this page: {}", page.data.len());
+    Ok(())
+}
+```
+
+- [Credentials, pagination, Flow lifecycle and capability matrix](docs/management.md)
+- [Templates, business profiles, phones and commerce settings](docs/resources.md)
+- [Product messages and Flow invitations](docs/sending-business.md)
+- [Template events, inbound orders and Flow completion responses](docs/business-events.md)
+- [Encrypted data exchange, public keys and rotation](docs/flow-endpoint.md)
+
+Run `cargo run --locked --all-features --example business` to try the [offline examples](examples/business/main.rs).
+They use Laravel HTTP fakes and never need a real token.
+
 ## Cargo features and limits
 
 | Feature | Behavior |
 | --- | --- |
 | `media` | Enabled by default. Adds binary transfer, checksum verification, and file publication. |
 | `webhooks` | Enabled by default. Adds verification, decoding, routes, and native events. |
+| `management` | Adds scoped business operations, upload handles, bounded pagination and Flow administration. |
+| `flow-endpoint` | Adds synchronous signed and encrypted exchange. Enables webhooks. Combine with management for key administration. |
 | `testing` | Adds application-scoped WhatsApp fakes and message assertions. |
 | `queue` | Adds native Laravel queued sends and, with `webhooks`, queued webhook processing. |
 | `durable-inbox` | Enables `queue` and `webhooks` and adds a transactional inbox, recovery, and inbox commands. |
@@ -374,6 +400,20 @@ Use `fake.assert_sent_on_connection("sales", predicate).await` for named sends. 
 | `notifications` | Adds a Laravel notification channel. Combine with `queue` for queued notifications. |
 
 Use `--no-default-features` for outbound messaging alone. Rich message models, URL-based sends, sends using existing media IDs, and named connections are available with every feature combination. Enable `media` for file and binary operations. Group messages and unsupported inbound formats surface as unknown events. See the [roadmap](docs/roadmap.md) for upcoming work.
+
+## Compatibility and upgrade from 0.4
+
+| Package | Laravel Rust | Change |
+| --- | --- | --- |
+| 0.4 | 0.3 | Adopted the new Connection, Transaction, Query and SQL assertion interfaces |
+| 0.5 | 0.3 | Adds business operations and Flows on the same provider and connections |
+
+Keep the existing default features, provider, connection configuration and database schema.
+No new credentials are required for existing sends. Review [management event routing and replay](docs/business-events.md)
+before upgrading listeners. Some previously unknown records now have typed events.
+Drain old workers, deploy matching worker and HTTP versions and restart workers.
+The webhooks feature enables Serde JSON arbitrary precision for order prices.
+Use a dedicated management credential when possible. Grant permissions only for the operations you need.
 
 ## Upgrade from 0.2
 

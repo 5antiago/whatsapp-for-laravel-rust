@@ -42,6 +42,10 @@ jobs:
           - "--no-default-features --features durable-inbox"
           - "--no-default-features --features delivery-tracking"
           - "--no-default-features --features notifications"
+          - "--no-default-features --features management"
+          - "--no-default-features --features management,testing"
+          - "--no-default-features --features flow-endpoint"
+          - "--no-default-features --features management,flow-endpoint"
     steps:
       - uses: actions/checkout@v6
       - run: rustup toolchain install 1.99.0 --profile minimal

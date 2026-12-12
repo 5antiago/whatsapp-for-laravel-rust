@@ -85,9 +85,10 @@ macro_rules! identifier {
 identifier!(
     /// Non-sensitive application correlation data sent to Meta's status callbacks.
     CorrelationId,
-    |value: &str| (1..=128).contains(&value.len()) && value.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':')
-    }),
+    |value: &str| (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| { b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':') }),
     "correlation ID must contain 1-128 ASCII letters, digits, dots, hyphens, underscores, or colons"
 );
 
@@ -208,4 +209,94 @@ identifier!(
     WhatsAppId,
     opaque_id,
     "WhatsApp user ID must be a nonempty opaque identifier"
+);
+identifier!(
+    BusinessNode,
+    digits,
+    "business resource ID must contain decimal digits"
+);
+
+macro_rules! account_node {
+    ($name:ident, $doc:literal) => {
+        #[doc=$doc]
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name {
+            value: BusinessNode,
+            #[serde(skip)]
+            owner: Option<BusinessAccountId>,
+        }
+        impl $name {
+            /// Parse a trusted ID without owner information.
+            pub fn new(value: impl Into<String>) -> Result<Self, Error> {
+                Ok(Self {
+                    value: BusinessNode::new(value)?,
+                    owner: None,
+                })
+            }
+            /// Graph node ID without its local account binding.
+            pub fn as_str(&self) -> &str {
+                self.value.as_str()
+            }
+            /// The originating WABA when known. Persist it separately across serialization.
+            pub fn owner(&self) -> Option<&BusinessAccountId> {
+                self.owner.as_ref()
+            }
+            #[cfg(any(feature = "management", feature = "webhooks"))]
+            pub(crate) fn bind(&mut self, account: &BusinessAccountId) {
+                self.owner = Some(account.clone());
+            }
+            /// Reject a known owner mismatch before making a request.
+            pub fn check_account(&self, account: Option<&BusinessAccountId>) -> Result<(), Error> {
+                if self.owner.is_some() && self.owner() != account {
+                    return Err(Error::WrongBusinessAccount);
+                }
+                Ok(())
+            }
+        }
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                self.value == other.value
+            }
+        }
+        impl Eq for $name {}
+        impl Hash for $name {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.value.hash(state)
+            }
+        }
+    };
+}
+account_node!(FlowId, "A WhatsApp Flow ID. Equality uses the Graph ID.");
+account_node!(
+    CatalogId,
+    "A commerce catalog ID. Equality uses the Graph ID."
+);
+account_node!(
+    TemplateId,
+    "A template resource ID. Equality uses the Graph ID."
+);
+identifier!(
+    /// A merchant product identifier.
+    ProductRetailerId,
+    |s: &str| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control),
+    "invalid merchant product identifier"
+);
+identifier!(
+    /// A Meta Business Portfolio identifier.
+    BusinessPortfolioId,
+    digits,
+    "invalid Meta Business Portfolio identifier"
+);
+identifier!(
+    /// A Meta application identifier.
+    ApplicationId,
+    digits,
+    "invalid Meta application identifier"
+);
+identifier!(
+    /// A resumable upload handle identifier.
+    UploadHandle,
+    |s: &str| !s.is_empty() && s.len() <= 8192 && s.bytes().all(|b| b.is_ascii_graphic()),
+    "invalid resumable upload handle identifier"
 );

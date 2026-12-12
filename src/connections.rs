@@ -83,6 +83,20 @@ impl WhatsAppConnections {
         self.0.by_name.len()
     }
 
+    #[cfg(feature = "webhooks")]
+    pub(crate) fn accepts_account(&self, account: &crate::BusinessAccountId) -> bool {
+        let mut configured = false;
+        for client in self.0.by_name.values() {
+            if let Some(id) = client.business_account_id() {
+                configured = true;
+                if account == id {
+                    return true;
+                }
+            }
+        }
+        !configured
+    }
+
     /// Returns the configured default client, or an error for a webhook-only application.
     pub fn default_connection(&self) -> Result<WhatsAppClient, Error> {
         self.connection(

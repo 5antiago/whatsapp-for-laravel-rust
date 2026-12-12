@@ -1,5 +1,9 @@
 //! Application-scoped WhatsApp assertions backed by Laravel's native HTTP fake.
 
+#[cfg(feature = "management")]
+mod management;
+#[cfg(feature = "management")]
+pub use management::business_fixtures;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use laravel::http::{Method, client};

@@ -12,9 +12,10 @@ use crate::{
 };
 
 pub use crate::webhooks::incoming::{
-    ButtonReply, Forwarding, IncomingAudio, IncomingCaptionedMedia, IncomingContent,
-    IncomingDocument, IncomingLocation, IncomingMedia, IncomingMessage, IncomingReaction,
-    IncomingReply, IncomingSticker, InteractiveReply, ListReply, TemplateQuickReply,
+    ButtonReply, FlowResponse, Forwarding, IncomingAudio, IncomingCaptionedMedia, IncomingContent,
+    IncomingDocument, IncomingLocation, IncomingMedia, IncomingMessage, IncomingOrder,
+    IncomingReaction, IncomingReply, IncomingSticker, InteractiveReply, ListReply, OrderItem,
+    ReferredProduct, TemplateQuickReply,
 };
 
 /// Account and receiving number metadata supplied in a webhook change.
@@ -203,3 +204,120 @@ pub struct UnknownWebhookReceived {
     /// The original object, entry, change, or status item.
     pub raw: Value,
 }
+
+macro_rules! management_event {
+    ($(#[$meta:meta])* $name:ident { $($(#[$doc:meta])* $field:ident : $ty:ty,)* }) => {
+        $(#[$meta])*
+        #[derive(Clone, Event)]
+        #[non_exhaustive]
+        pub struct $name {
+            /// WhatsApp Business Account that received the change.
+            pub business_account_id: BusinessAccountId,
+            /// Trigger time in Unix seconds, when provided.
+            pub time: Option<u64>,
+            /// Original change, including unmodeled fields. May contain sensitive data.
+            pub raw: Value,
+            $($(#[$doc])* pub $field: $ty,)*
+        }
+    };
+}
+
+management_event!(
+    /// Approval, rejection or another template status transition.
+    TemplateStatusUpdated {
+        /// Template variant.
+        template_id: crate::TemplateId,
+        /// Provider event such as APPROVED or REJECTED.
+        status: String,
+        /// Rejection or status reason, if provided.
+        reason: Option<String>,
+        /// Template name.
+        name: Option<String>,
+        /// Template locale.
+        language: Option<String>,
+    }
+);
+
+management_event!(
+    /// A template's quality changed.
+    TemplateQualityUpdated {
+        /// Template variant.
+        template_id: crate::TemplateId,
+        /// Previous score, if provided.
+        previous_quality_score: Option<String>,
+        /// Reported score.
+        new_quality_score: String,
+    }
+);
+
+management_event!(
+    /// A template category changed or Meta scheduled a correction.
+    TemplateCategoryUpdated {
+        /// Template variant.
+        template_id: crate::TemplateId,
+        /// Category before the transition.
+        previous_category: Option<String>,
+        /// Current category, including when a correction is pending.
+        new_category: String,
+        /// Pending corrected category, if announced.
+        correct_category: Option<String>,
+    }
+);
+
+management_event!(
+    /// Meta changed a template's content.
+    TemplateComponentsUpdated {
+        /// Template variant.
+        template_id: crate::TemplateId,
+        /// Updated body text, when supplied.
+        body: Option<String>,
+    }
+);
+
+management_event!(
+    /// Meta reported a change to an account.
+    AccountUpdated {
+        /// Provider event name.
+        event: String,
+    }
+);
+
+management_event!(
+    /// Account or portfolio limits changed.
+    BusinessCapabilityUpdated {
+        /// Maximum conversations per day across the business.
+        max_daily_conversations_per_business: Option<u64>,
+        /// Maximum phones on this account.
+        max_phone_numbers_per_waba: Option<u64>,
+        /// Maximum phones on the portfolio.
+        max_phone_numbers_per_business: Option<u64>,
+    }
+);
+
+management_event!(
+    /// Meta reported a change to phone throughput or quality.
+    PhoneNumberQualityUpdated {
+        /// Provider event name.
+        event: String,
+        /// Display number. Never use this as a Graph phone ID.
+        display_phone_number: String,
+        /// Current limit tier, if reported.
+        current_limit: Option<String>,
+    }
+);
+
+management_event!(
+    /// Lifecycle, health or version notification for a Flow.
+    FlowUpdated {
+        /// Affected Flow.
+        flow_id: crate::FlowId,
+        /// Provider event name.
+        event: String,
+        /// Previous lifecycle state, when present.
+        old_status: Option<String>,
+        /// Reported lifecycle state, when present.
+        new_status: Option<String>,
+        /// Alert state for endpoint health notifications.
+        alert_state: Option<String>,
+    }
+);

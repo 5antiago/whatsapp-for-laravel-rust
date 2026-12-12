@@ -10,6 +10,8 @@ const GRAPH_BASE_URL: &str = "https://graph.facebook.com";
 /// Settings for one outbound connection. Validated when used to build a client.
 #[derive(Clone)]
 pub struct ConnectionConfig {
+    #[cfg(feature = "management")]
+    management_token: Option<String>,
     access_token: String,
     phone_number_id: String,
     api_version: String,
@@ -27,6 +29,8 @@ impl ConnectionConfig {
         api_version: impl Into<String>,
     ) -> Self {
         Self {
+            #[cfg(feature = "management")]
+            management_token: None,
             access_token: access_token.into(),
             phone_number_id: phone_number_id.as_ref().to_owned(),
             api_version: api_version.into(),
@@ -35,6 +39,13 @@ impl ConnectionConfig {
             base_url: GRAPH_BASE_URL.to_owned(),
             rate_limit_per_minute: None,
         }
+    }
+
+    /// Select a dedicated credential for management requests on this connection.
+    #[cfg(feature = "management")]
+    pub fn management_token(mut self, token: impl Into<String>) -> Self {
+        self.management_token = Some(token.into());
+        self
     }
 
     /// Associates an optional business account with this connection.
@@ -126,7 +137,17 @@ impl ConnectionConfig {
             .pop_if_empty()
             .push(&self.api_version);
 
+        #[cfg(feature = "management")]
+        if self
+            .management_token
+            .as_ref()
+            .is_some_and(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(Error::InvalidConfiguration("invalid management token"));
+        }
         Ok(Connection {
+            #[cfg(feature = "management")]
+            management_token: self.management_token,
             access_token: self.access_token,
             phone_number_id,
             business_account_id,
@@ -159,6 +180,8 @@ fn valid_version(version: &str) -> bool {
 }
 
 pub(crate) struct Connection {
+    #[cfg(feature = "management")]
+    pub(crate) management_token: Option<String>,
     pub(crate) access_token: String,
     pub(crate) phone_number_id: PhoneNumberId,
     pub(crate) business_account_id: Option<BusinessAccountId>,
@@ -168,6 +191,14 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
+    pub(crate) fn secrets(&self) -> [&str; 2] {
+        #[cfg(feature = "management")]
+        let extra = self.management_token.as_deref().unwrap_or("");
+        #[cfg(not(feature = "management"))]
+        let extra = "";
+        [&self.access_token, extra]
+    }
+
     pub(crate) fn endpoint(&self, segments: &[&str]) -> Url {
         let mut url = self.graph.clone();
         url.path_segments_mut()

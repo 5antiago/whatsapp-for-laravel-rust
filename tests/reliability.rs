@@ -687,3 +687,34 @@ async fn listener_failure_stays_scheduled_until_the_persisted_retry_is_due() {
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
+
+#[laravel::test]
+async fn template_changes_are_scoped_by_waba_and_trigger_time_in_the_inbox() {
+    use whatsapp_for_laravel_rust::events::TemplateStatusUpdated;
+    let seen = Arc::new(AtomicUsize::new(0));
+    let received = Arc::clone(&seen);
+    let app = application(WebhookProcessingMode::Durable)
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<TemplateStatusUpdated>| {
+                let received = Arc::clone(&received);
+                async move {
+                    assert_eq!(event.status, "APPROVED");
+                    received.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    install_queue_tables(&app).await;
+    let change = |account: &str, time: u64| {
+        json!({"id":account,"time":time,"changes":[
+            {"field":"message_template_status_update","value":{"message_template_id":123,"event":"APPROVED"}}
+        ]})
+    };
+    let body = envelope(&[change("100", 1), change("200", 1), change("100", 2)]);
+    signed_request(&app, &body).await.assert_ok();
+    signed_request(&app, &body).await.assert_ok();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM whatsapp_inbox").await, 3);
+    work(&app).await;
+    assert_eq!(seen.load(Ordering::Relaxed), 3);
+}
