@@ -3909,6 +3909,7 @@ dependencies = [
  "hmac",
  "laravel-rust",
  "metrics",
+ "rustls",
  "serde",
  "serde_json",
  "serde_urlencoded",
