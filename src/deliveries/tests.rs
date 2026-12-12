@@ -207,7 +207,7 @@ async fn postgres_projects_concurrent_delivery_statuses_transactionally() {
                 std::slice::from_ref(event),
             )
         };
-        let (read, sent, failed, duplicate) = tokio::join!(
+        let (read, sent, failed, duplicate) = laravel::task::join!(
             recording(&observations[0]),
             recording(&observations[1]),
             recording(&observations[2]),
