@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add optional queued and durable webhook processing. The durable inbox commits verified events before acknowledgement and recovers undelivered jobs or expired claims.
+- Track API acceptance and provider status on PostgreSQL and SQLite. Preserve Meta's acceptance response if local delivery tracking fails.
+- Queue encrypted outbound messages with Laravel. Add the native WhatsApp notification channel, correlation IDs, and configurable per-phone send limits.
+- Add operational commands, optional webhook payload encryption, structured tracing, and recorder-based metrics.
+- Preserve inline webhooks and the existing default features. See the [reliability deployment guide](docs/reliability.md).
+
 ## 0.2.0
 
 - Send images, video, audio and voice, documents, stickers, locations, contacts, reactions, reply buttons, lists, and location requests.

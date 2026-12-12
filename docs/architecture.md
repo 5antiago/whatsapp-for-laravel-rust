@@ -17,9 +17,8 @@ It builds and validates the immutable connection registry at boot without contac
 The default client resolves from the registry. A distinct client handle and transport own each
 connection's endpoint, timeout, and token. Clones of a client reuse its connection pool.
 A webhook-only application can boot without the default outbound credentials. Listeners
-register with Laravel's event dispatcher and accept `laravel::event::Event<T>`. Queueable
-listeners and notification channels have separate Laravel contracts and are planned for
-a later release. [Laravel package development](https://laravel.com/rust/docs/packages)
+register with Laravel's event dispatcher and accept `laravel::event::Event<T>`. The provider also registers optional native queue jobs, package migrations,
+console commands, and a recovery task. [Laravel package development](https://laravel.com/rust/docs/packages)
 
 The message builders and identifier validation use Rust types and Serde. Message modules
 validate the local payload and serialize Meta's wire format. The client selects the recipient,
@@ -64,16 +63,56 @@ bounded raw bytes before any JSON extraction.
 A verified envelope yields a batch of typed message and status events. The decoder preserves
 unrecognized and malformed items as unknown events. Rich content lives in a single
 `IncomingContent` value under `MessageReceived`. Media references decode without making
-network requests. Sender contacts are shared across a change's events. The route awaits
-Laravel dispatch in order and returns 500 on the first listener error.
-Earlier listeners can run again if Meta replays the delivery. For custom durable intake,
-`VerifiedWebhook::from_signed_body` and `into_events` expose verified events before dispatch.
+network requests. Sender contacts are shared across a change's events. The HTTP adapter
+authenticates original bytes before handing the normalized events to the selected mode.
+`VerifiedWebhook::from_signed_body` and `into_events` expose the existing verified decoder
+for custom routes. Webhook and outbound message modules own Meta wire data.
 
 The receiving phone number and business account IDs travel with the event.
 `MessageReceived::connection` resolves the phone against the registry and checks a configured
 business account ID. The reply builder repeats the identity check for explicitly supplied
 clients. Webhook verification uses one configured app secret. Applications with separate
 Meta apps can select secrets by trusted callback route before calling `VerifiedWebhook`.
+
+## Transactional inbox
+
+Queued mode submits the normalized events to Laravel. Durable mode writes all events in a
+single transaction first. It stores one row per event under a unique application and event
+key. The versioned key includes account and receiving phone metadata. Message keys identify
+provider messages. Status keys also include the provider state and timestamp, plus group
+participant and numeric failure code when present. Events without enough stable identity
+use a hash of canonical JSON. If Meta enriches an unrecognized event between attempts, it
+can produce a different fingerprint. Unknown events never choose an outbound client from
+unconfigured metadata.
+
+The inbox row also records dispatch eligibility. Recovery makes bounded, indexed claims
+for queue submission. Workers use a separate conditional update to obtain a live processing
+lease. Each claim advances the row generation, and completion requires both that generation
+and the unexpired lease. The database clock coordinates leases across processes. The job
+closes the claim write before invoking Laravel listeners. Retry delays and terminal errors
+persist on the inbox row. A process that dies after invoking a listener can leave an
+external side effect even though its replacement must repeat the event.
+
+Pruning removes the payload before removing the terminal deduplication key. Processed and
+failed payloads have separate retention. The store uses PostgreSQL or SQLite and binds
+application input in all queries. Laravel supplies jobs, scheduling, migration registration,
+and scoped testing. [Reliability deployment guide](reliability.md)
+
+## Outbound jobs and delivery tracking
+
+The typed send builders validate the message, recipient, and media ownership before
+queueing. The job encrypts the request data, carries the expected connection identity,
+and resolves credentials in the worker. The job uses a single Laravel attempt. A
+short delayed successor is possible only when the local limiter blocks the request.
+The notification channel reuses this path for `queue_to`. Synchronous notifications
+send through the same client.
+
+Delivery tracking runs after accepted sends and before verified status event dispatch.
+The same SQL transaction writes append-only observations and updates the message milestones.
+An upsert serializes writers for each application, phone, connection, and provider message
+ID. Positive read or delivery evidence survives delayed sent events and contradictory
+failures. Missing observations are exposed as missing fields. The tracker stores no
+outbound message body or recipient number.
 
 ## Tests
 

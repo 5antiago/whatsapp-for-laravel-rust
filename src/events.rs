@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use laravel::event::Event;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -18,7 +18,7 @@ pub use crate::webhooks::incoming::{
 };
 
 /// Account and receiving number metadata supplied in a webhook change.
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct WebhookMetadata {
     /// The account ID reported for the entry, when present and valid.
     pub business_account_id: Option<BusinessAccountId>,
@@ -29,7 +29,7 @@ pub struct WebhookMetadata {
 }
 
 /// Contact information supplied with a webhook change.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Contact {
     /// The contact's WhatsApp number, when available.
     pub wa_id: Option<WhatsAppId>,
@@ -42,7 +42,7 @@ pub struct Contact {
 }
 
 /// Profile details disclosed for a contact.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ContactProfile {
     /// The user's display name.
     pub name: Option<String>,
@@ -62,6 +62,13 @@ pub struct MessageReceived {
 }
 
 impl MessageReceived {
+    /// A stable v1 key for this provider message on its receiving account and phone.
+    ///
+    /// Namespace it by application when your idempotency store is shared across applications.
+    pub fn idempotency_key(&self) -> String {
+        crate::webhooks::normalized::message_key(&self.metadata, &self.message.id)
+    }
+
     /// Resolves the connection for the event's receiving phone number.
     ///
     /// If the connection specifies a business account, the event must match it.

@@ -18,6 +18,15 @@ impl ServiceProvider for WhatsAppServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
+        #[cfg(any(feature = "durable-inbox", feature = "delivery-tracking"))]
+        let reliability = app
+            .config()
+            .section::<crate::WhatsAppReliabilityConfig>()
+            .clone();
+        #[cfg(feature = "durable-inbox")]
+        crate::inbox::register(app, &reliability);
+        #[cfg(feature = "delivery-tracking")]
+        crate::deliveries::register(app, &reliability);
         app.singleton(async |container| {
             let config = container.config();
             Ok(WhatsAppConnections::build(
@@ -46,6 +55,9 @@ impl ServiceProvider for WhatsAppServiceProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         let config = app.config().section::<WhatsAppConfig>();
         config.validate_webhook()?;
+        app.config()
+            .section::<crate::WhatsAppReliabilityConfig>()
+            .validate(app.config(), config)?;
         app.resolve::<WhatsAppConnections>().await?;
         Ok(())
     }

@@ -337,7 +337,7 @@ fn validate_text(text: &str, max: usize, error: &'static str) -> Result<(), Erro
 }
 
 #[derive(Serialize)]
-pub(crate) struct SendRequest<'a> {
+pub(crate) struct SendRequest<'a, M> {
     pub(crate) messaging_product: &'static str,
     pub(crate) recipient_type: &'static str,
     #[serde(flatten)]
@@ -345,7 +345,9 @@ pub(crate) struct SendRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) context: Option<ReplyContext<'a>>,
     #[serde(flatten)]
-    pub(crate) message: &'a Message,
+    pub(crate) message: &'a M,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) biz_opaque_callback_data: Option<&'a crate::CorrelationId>,
 }
 
 #[derive(Serialize)]

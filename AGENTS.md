@@ -20,6 +20,10 @@
 - Use Laravel's native event dispatcher and app-scoped HTTP fakes. Use local
   loopback for real transport behavior. Tests require no Meta credentials.
 - Read [the architecture](docs/architecture.md) before changing integration seams.
+- Keep the inbox transaction separate from queue delivery and listener execution.
+  Scope persistence by application and verify configured phone ownership when processing jobs.
+- Verify PostgreSQL and SQLite separately before claiming compatibility. Use a disposable
+  database for the ignored PostgreSQL test. See [the reliability guide](docs/reliability.md).
 - Build and inspect the crate locally. Get explicit authorization before any publish or push.
 
 ## Validation
@@ -38,6 +42,11 @@ cargo test --locked --no-default-features --features media
 cargo test --locked --no-default-features --features media,testing
 cargo test --locked --no-default-features --features webhooks
 cargo test --locked --no-default-features --features webhooks,testing
+cargo test --locked --no-default-features --features queue
+cargo test --locked --no-default-features --features queue,webhooks
+cargo test --locked --no-default-features --features durable-inbox
+cargo test --locked --no-default-features --features delivery-tracking
+cargo test --locked --no-default-features --features notifications
 cargo doc --locked --no-deps --all-features
 cargo package --locked
 ```

@@ -43,10 +43,25 @@ pub async fn verify(config: Section<WhatsAppConfig>, request: Request) -> Respon
     query.challenge.into_response()
 }
 
-/// Laravel POST handler that verifies the raw signature and awaits native event dispatch.
+/// Laravel POST handler that verifies exact request bytes before processing the webhook.
 ///
-/// Listener errors return HTTP 500. A delivery retry can repeat events already dispatched.
+/// Acknowledgement follows the configured webhook processing mode. Delivery retries can
+/// repeat application listener side effects.
+#[tracing::instrument(target = "whatsapp", name = "whatsapp.webhook", skip_all)]
 pub async fn receive(config: Section<WhatsAppConfig>, request: Request) -> StatusCode {
+    let started = std::time::Instant::now();
+    metrics::counter!("whatsapp.webhooks.received").increment(1);
+    let status = receive_verified(config, request).await;
+    metrics::histogram!("whatsapp.webhooks.duration_seconds")
+        .record(started.elapsed().as_secs_f64());
+    if !status.is_success() {
+        metrics::counter!("whatsapp.webhooks.rejected").increment(1);
+        tracing::warn!(target: "whatsapp", event = "webhook.rejected", status = status.as_u16());
+    }
+    status
+}
+
+async fn receive_verified(config: Section<WhatsAppConfig>, request: Request) -> StatusCode {
     let Some(secret) = config
         .app_secret
         .as_deref()
@@ -70,10 +85,25 @@ pub async fn receive(config: Section<WhatsAppConfig>, request: Request) -> Statu
     if signature.verify(secret, &body).is_err() {
         return StatusCode::UNAUTHORIZED;
     }
-    let Ok(webhook) = VerifiedWebhook::parse_authenticated(&body) else {
-        return StatusCode::BAD_REQUEST;
+    let settings = crate::reliability::settings();
+    let limit = match settings.processing_mode() {
+        Ok(crate::WebhookProcessingMode::Inline) => usize::MAX,
+        Ok(_) => super::MAX_ASYNC_EVENTS,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR,
     };
-    if webhook.dispatch().await.is_err() {
+    let webhook = match VerifiedWebhook::parse_authenticated(&body, limit) {
+        Ok(webhook) => webhook,
+        Err(crate::Error::WebhookProcessingLimit) => return StatusCode::PAYLOAD_TOO_LARGE,
+        Err(_) => return StatusCode::BAD_REQUEST,
+    };
+    if let Err(error) = super::dispatch::accept(webhook, &settings).await {
+        if matches!(
+            error.downcast_ref::<crate::Error>(),
+            Some(crate::Error::WebhookProcessingLimit)
+        ) {
+            return StatusCode::PAYLOAD_TOO_LARGE;
+        }
+        tracing::warn!(target: "whatsapp", event = "webhook.processing_failed");
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     StatusCode::OK

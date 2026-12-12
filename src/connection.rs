@@ -16,6 +16,7 @@ pub struct ConnectionConfig {
     business_account_id: Option<String>,
     timeout: Duration,
     base_url: String,
+    rate_limit_per_minute: Option<u32>,
 }
 
 impl ConnectionConfig {
@@ -32,6 +33,7 @@ impl ConnectionConfig {
             business_account_id: None,
             timeout: Duration::from_secs(30),
             base_url: GRAPH_BASE_URL.to_owned(),
+            rate_limit_per_minute: None,
         }
     }
 
@@ -52,6 +54,14 @@ impl ConnectionConfig {
     /// Plain HTTP is restricted to loopback hosts.
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = url.into();
+        self
+    }
+
+    /// Overrides the application's per-minute send budget. Zero disables it for this phone.
+    ///
+    /// A positive budget requires Laravel's rate limiter and a cache store with compare-and-swap.
+    pub fn rate_limit_per_minute(mut self, attempts: u32) -> Self {
+        self.rate_limit_per_minute = Some(attempts);
         self
     }
 
@@ -122,6 +132,7 @@ impl ConnectionConfig {
             business_account_id,
             timeout: self.timeout,
             graph: endpoint,
+            rate_limit_per_minute: self.rate_limit_per_minute,
         })
     }
 }
@@ -153,6 +164,7 @@ pub(crate) struct Connection {
     pub(crate) business_account_id: Option<BusinessAccountId>,
     pub(crate) timeout: Duration,
     graph: Url,
+    pub(crate) rate_limit_per_minute: Option<u32>,
 }
 
 impl Connection {

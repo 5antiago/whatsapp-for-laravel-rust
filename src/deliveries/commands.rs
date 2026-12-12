@@ -19,7 +19,7 @@ async fn inspect(
         Some(connection) => {
             DeliveryTracker::new(&whatsapp_connections().await?.connection(&connection)?)?
         }
-        None => DeliveryTracker::new(&whatsapp().await?)?,
+        None => whatsapp().await?.deliveries()?,
     };
     let Some(record) = tracker.find(&message_id).await? else {
         console.line("No delivery evidence found.");

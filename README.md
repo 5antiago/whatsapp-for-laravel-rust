@@ -2,17 +2,15 @@
 
 An expressive, type-safe, and Laravel-native integration for the WhatsApp Cloud API. Built for Rust, designed for Laravel.
 
-Version 0.2 supports Laravel Rust 0.2 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
+Version 0.3 supports Laravel Rust 0.2 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
 
 ## Install and register
 
-Add the local checkout while the crate awaits publication.
-
 ```sh
-cargo add --path ../whatsapp-for-laravel-rust
+cargo add whatsapp-for-laravel-rust
 ```
 
-After publication, use `cargo add whatsapp-for-laravel-rust`. The Rust import is `whatsapp_for_laravel_rust`.
+The Rust import is `whatsapp_for_laravel_rust`. The default profile uses inline webhooks and needs no queue or database. The [reliability guide](docs/reliability.md) covers asynchronous and durable deployments, and the [example app](examples/reliability/README.md) runs them locally.
 
 Register `WhatsAppServiceProvider` in your Laravel application builder.
 
@@ -370,8 +368,16 @@ Use `fake.assert_sent_on_connection("sales", predicate).await` for named sends. 
 | `media` | Enabled by default. Adds binary transfer, checksum verification, and file publication. |
 | `webhooks` | Enabled by default. Adds verification, decoding, routes, and native events. |
 | `testing` | Adds application-scoped WhatsApp fakes and message assertions. |
+| `queue` | Adds native Laravel queued sends and, with `webhooks`, queued webhook processing. |
+| `durable-inbox` | Enables `queue` and `webhooks` and adds a transactional inbox, recovery, and inbox commands. |
+| `delivery-tracking` | Tracks locally observed provider acceptance and delivery on PostgreSQL and SQLite. |
+| `notifications` | Adds a Laravel notification channel. Combine with `queue` for queued notifications. |
 
 Use `--no-default-features` for outbound messaging alone. Rich message models, URL-based sends, sends using existing media IDs, and named connections are available with every feature combination. Enable `media` for file and binary operations. Group messages and unsupported inbound formats surface as unknown events. See the [roadmap](docs/roadmap.md) for upcoming work.
+
+## Upgrade from 0.2
+
+Keep your provider, connection names, and existing Cargo features. Inline acknowledgement remains the default. Enable the optional capabilities through `WhatsAppReliabilityConfig` or the environment. [Deployment profiles and migration instructions](docs/reliability.md)
 
 ## Upgrade from 0.1
 

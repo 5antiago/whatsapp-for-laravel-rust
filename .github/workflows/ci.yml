@@ -37,8 +37,37 @@ jobs:
           - "--no-default-features --features media,testing"
           - "--no-default-features --features webhooks"
           - "--no-default-features --features webhooks,testing"
+          - "--no-default-features --features queue"
+          - "--no-default-features --features queue,webhooks"
+          - "--no-default-features --features durable-inbox"
+          - "--no-default-features --features delivery-tracking"
+          - "--no-default-features --features notifications"
     steps:
       - uses: actions/checkout@v6
       - run: rustup toolchain install 1.99.0 --profile minimal
       - run: rustup override set 1.99.0
       - run: cargo test --locked ${{ matrix.features }}
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: whatsapp_test
+          POSTGRES_PASSWORD: whatsapp_test
+          POSTGRES_DB: whatsapp_test
+        options: >-
+          --health-cmd "pg_isready -U whatsapp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install 1.99.0 --profile minimal
+      - run: rustup override set 1.99.0
+      - run: cargo test --locked --all-features --lib --test reliability -- postgres_ --ignored
+        env:
+          WHATSAPP_TEST_POSTGRES_URL: postgres://whatsapp_test:whatsapp_test@localhost:5432/whatsapp_test

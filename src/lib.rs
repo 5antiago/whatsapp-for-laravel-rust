@@ -26,21 +26,39 @@ mod client;
 mod config;
 mod connection;
 mod connections;
+mod diagnostics;
 mod error;
+#[cfg(feature = "durable-inbox")]
+mod inbox;
 mod messages;
 mod provider;
+#[cfg(feature = "queue")]
+mod queue;
+#[cfg(feature = "queue")]
+pub use queue::SendQueueOptions;
+#[cfg(any(feature = "queue", feature = "notifications"))]
+mod prepared_message;
+mod reliability;
+#[cfg(any(feature = "durable-inbox", feature = "delivery-tracking"))]
+mod storage;
 mod types;
 
 #[cfg(feature = "webhooks")]
 pub mod events;
 #[cfg(feature = "media")]
 pub mod media;
+#[cfg(feature = "notifications")]
+pub mod notifications;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(feature = "webhooks")]
 pub mod webhooks;
 
 pub use client::{Recipient, WhatsAppClient};
+#[cfg(feature = "delivery-tracking")]
+pub use client::{TrackedSend, TrackingOutcome};
+#[cfg(feature = "delivery-tracking")]
+pub mod deliveries;
 pub use config::{WhatsAppConfig, WhatsAppConnectionsConfig};
 pub use connection::ConnectionConfig;
 pub use connections::WhatsAppConnections;
@@ -53,4 +71,6 @@ pub use messages::{
     TemplateParameter, TextMessage, VideoMessage, WhatsAppContact,
 };
 pub use provider::{WhatsAppServiceProvider, whatsapp, whatsapp_connections};
-pub use types::{BusinessAccountId, MediaId, MessageId, PhoneNumberId, WhatsAppId};
+pub use types::{BusinessAccountId, CorrelationId, MediaId, MessageId, PhoneNumberId, WhatsAppId};
+
+pub use reliability::{WebhookProcessingMode, WhatsAppReliabilityConfig};

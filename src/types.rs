@@ -83,6 +83,15 @@ macro_rules! identifier {
 }
 
 identifier!(
+    /// Non-sensitive application correlation data sent to Meta's status callbacks.
+    CorrelationId,
+    |value: &str| (1..=128).contains(&value.len()) && value.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':')
+    }),
+    "correlation ID must contain 1-128 ASCII letters, digits, dots, hyphens, underscores, or colons"
+);
+
+identifier!(
     /// A Meta business phone number ID, the identifier used in the Graph endpoint path.
     PhoneNumberId,
     digits,

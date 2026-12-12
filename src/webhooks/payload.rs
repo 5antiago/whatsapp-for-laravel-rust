@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::normalized::{EventKind, NormalizedEvent};
 use super::{MAX_BODY_BYTES, signature::Signature};
 use crate::events::{
     Contact, IncomingMessage, MessageDelivered, MessageFailed, MessageRead, MessageReceived,
@@ -51,7 +52,7 @@ impl WebhookEvent {
 
 /// A size-limited, HMAC-authenticated webhook batch.
 pub struct VerifiedWebhook {
-    events: Vec<WebhookEvent>,
+    events: Vec<NormalizedEvent>,
 }
 
 impl VerifiedWebhook {
@@ -68,12 +69,12 @@ impl VerifiedWebhook {
             return Err(Error::WebhookBodyTooLarge);
         }
         Signature::parse(signature_header)?.verify(app_secret, body)?;
-        Self::parse_authenticated(body)
+        Self::parse_authenticated(body, usize::MAX)
     }
 
     /// Returns the decoded events for application-specific processing.
     pub fn into_events(self) -> impl Iterator<Item = WebhookEvent> {
-        self.events.into_iter()
+        self.events.into_iter().map(NormalizedEvent::decode)
     }
 
     /// Dispatches the batch in traversal order and stops on the first listener error.
@@ -87,7 +88,12 @@ impl VerifiedWebhook {
         Ok(())
     }
 
-    pub(super) fn parse_authenticated(body: &[u8]) -> Result<Self, Error> {
+    #[cfg(any(feature = "queue", feature = "delivery-tracking"))]
+    pub(crate) fn into_normalized(self) -> Vec<NormalizedEvent> {
+        self.events
+    }
+
+    pub(super) fn parse_authenticated(body: &[u8], event_limit: usize) -> Result<Self, Error> {
         let raw: Value = serde_json::from_slice(body).map_err(|_| Error::InvalidWebhookPayload)?;
         let object = raw
             .get("object")
@@ -100,7 +106,7 @@ impl VerifiedWebhook {
             .ok_or(Error::InvalidWebhookPayload)?;
         let mut events = Vec::new();
         if object != "whatsapp_business_account" {
-            events.push(unknown(
+            events.push(normalize_unknown(
                 object.to_owned(),
                 None,
                 metadata(None, &Value::Null),
@@ -112,7 +118,8 @@ impl VerifiedWebhook {
         for entry in entries {
             let account = read::<BusinessAccountId>(entry.get("id"));
             let Some(changes) = entry.get("changes").and_then(Value::as_array) else {
-                events.push(unknown(
+                check_event_capacity(events.len(), 1, event_limit)?;
+                events.push(normalize_unknown(
                     object.to_owned(),
                     None,
                     metadata(account, &Value::Null),
@@ -121,7 +128,7 @@ impl VerifiedWebhook {
                 continue;
             };
             for change in changes {
-                decode_change(object, account.clone(), change, &mut events);
+                decode_change(object, account.clone(), change, &mut events, event_limit)?;
             }
         }
         Ok(Self { events })
@@ -140,7 +147,23 @@ fn metadata(business_account_id: Option<BusinessAccountId>, value: &Value) -> We
     }
 }
 
-fn unknown(
+fn normalize_unknown(
+    object: String,
+    field: Option<String>,
+    metadata: WebhookMetadata,
+    raw: Value,
+) -> NormalizedEvent {
+    NormalizedEvent {
+        object,
+        field,
+        metadata,
+        contacts: Arc::default(),
+        kind: EventKind::Unknown,
+        raw,
+    }
+}
+
+pub(super) fn unknown(
     object: String,
     field: Option<String>,
     metadata: WebhookMetadata,
@@ -158,22 +181,33 @@ fn decode_change(
     object: &str,
     account: Option<BusinessAccountId>,
     change: &Value,
-    events: &mut Vec<WebhookEvent>,
-) {
+    events: &mut Vec<NormalizedEvent>,
+    event_limit: usize,
+) -> Result<(), Error> {
     let field = change.get("field").and_then(Value::as_str);
     let value = &change["value"];
     let metadata = metadata(account, &value["metadata"]);
     let messages = value.get("messages").and_then(Value::as_array);
     let statuses = value.get("statuses").and_then(Value::as_array);
     if field != Some("messages") || messages.is_none() && statuses.is_none() {
-        events.push(unknown(
+        check_event_capacity(events.len(), 1, event_limit)?;
+        events.push(normalize_unknown(
             object.to_owned(),
             field.map(str::to_owned),
             metadata,
             change.clone(),
         ));
-        return;
+        return Ok(());
     }
+    let item_count = messages.map_or(0, Vec::len) + statuses.map_or(0, Vec::len);
+    let retain_change = value.get("messages").is_some() && messages.is_none()
+        || value.get("statuses").is_some() && statuses.is_none()
+        || item_count == 0;
+    check_event_capacity(
+        events.len(),
+        item_count + usize::from(retain_change),
+        event_limit,
+    )?;
     let contacts: Arc<[Contact]> = value
         .get("contacts")
         .and_then(Value::as_array)
@@ -182,36 +216,42 @@ fn decode_change(
         .filter_map(|contact| read(Some(contact)))
         .collect();
 
-    for raw in messages.into_iter().flatten() {
-        events.push(decode_message(metadata.clone(), Arc::clone(&contacts), raw));
-    }
-    for raw in statuses.into_iter().flatten() {
-        events.push(decode_status(
-            object,
-            metadata.clone(),
-            Arc::clone(&contacts),
-            raw,
-        ));
+    for (kind, items) in [
+        (EventKind::Message, messages),
+        (EventKind::Status, statuses),
+    ] {
+        events.extend(items.into_iter().flatten().map(|raw| NormalizedEvent {
+            object: object.to_owned(),
+            field: Some("messages".to_owned()),
+            metadata: metadata.clone(),
+            contacts: Arc::clone(&contacts),
+            kind,
+            raw: raw.clone(),
+        }));
     }
 
-    if value.get("messages").is_some() && messages.is_none()
-        || value.get("statuses").is_some() && statuses.is_none()
-        || messages.into_iter().flatten().next().is_none()
-            && statuses.into_iter().flatten().next().is_none()
-    {
-        events.push(unknown(
+    if retain_change {
+        events.push(normalize_unknown(
             object.to_owned(),
             Some("messages".to_owned()),
             metadata,
             change.clone(),
         ));
     }
+    Ok(())
 }
 
-fn decode_message(
+fn check_event_capacity(existing: usize, added: usize, limit: usize) -> Result<(), Error> {
+    if existing.saturating_add(added) > limit {
+        return Err(Error::WebhookProcessingLimit);
+    }
+    Ok(())
+}
+
+pub(super) fn decode_message(
     metadata: WebhookMetadata,
     contacts: Arc<[Contact]>,
-    raw: &Value,
+    raw: Value,
 ) -> WebhookEvent {
     let message_type = raw.get("type").and_then(Value::as_str);
     if message_type.is_some()
@@ -232,17 +272,17 @@ fn decode_message(
         metadata,
         contacts,
         message_type: message_type.map(str::to_owned),
-        raw: raw.clone(),
+        raw,
     })
 }
 
-fn decode_status(
+pub(super) fn decode_status(
     object: &str,
     metadata: WebhookMetadata,
     contacts: Arc<[Contact]>,
-    raw: &Value,
+    raw: Value,
 ) -> WebhookEvent {
-    if let Some(status) = read::<StatusUpdate>(Some(raw)) {
+    if let Some(status) = read::<StatusUpdate>(Some(&raw)) {
         match raw.get("status").and_then(Value::as_str) {
             Some("sent") => {
                 return WebhookEvent::Sent(MessageSent {
@@ -279,6 +319,6 @@ fn decode_status(
         object.to_owned(),
         Some("messages".to_owned()),
         metadata,
-        raw.clone(),
+        raw,
     )
 }

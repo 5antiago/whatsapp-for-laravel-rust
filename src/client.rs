@@ -11,8 +11,8 @@ use crate::connection::Connection;
 use crate::messages::{Address, ReadRequest, ReplyContext, SendRequest};
 use crate::types::{recipient_number, scoped_user_id};
 use crate::{
-    BusinessAccountId, ConnectionConfig, Error, Message, MessageId, PhoneNumberId, ReadResponse,
-    SendResponse, WhatsAppConnections, WhatsAppId,
+    BusinessAccountId, ConnectionConfig, CorrelationId, Error, Message, MessageId, PhoneNumberId,
+    ReadResponse, SendResponse, WhatsAppConnections, WhatsAppId,
 };
 
 /// A cloneable client for one authenticated WhatsApp Cloud API connection.
@@ -125,6 +125,7 @@ impl WhatsAppClient {
             client: self.clone(),
             recipient: recipient.as_ref().to_owned(),
             reply_to: None,
+            correlation: None,
         }
     }
 
@@ -148,6 +149,47 @@ impl WhatsAppClient {
     #[cfg(feature = "media")]
     pub fn media(&self) -> crate::media::Media<'_> {
         crate::media::Media::new(&self.connection, &self.transport)
+    }
+
+    /// Opens persistent delivery information scoped to this named business phone.
+    #[cfg(feature = "delivery-tracking")]
+    pub fn deliveries(&self) -> Result<crate::deliveries::DeliveryTracker, Error> {
+        crate::deliveries::DeliveryTracker::new(self)
+    }
+
+    async fn check_rate_limit(&self) -> Result<(), Error> {
+        let scoped = Context::current().is_some();
+        let settings = scoped
+            .then(crate::reliability::settings)
+            .unwrap_or_default();
+        let budget = self
+            .connection
+            .rate_limit_per_minute
+            .unwrap_or(settings.rate_limit_per_minute);
+        if budget == 0 {
+            return Ok(());
+        }
+        if !scoped {
+            return Err(Error::ApplicationScope);
+        }
+        use laravel::rate_limit::{Limit, attempt};
+        let scope = settings.application_scope.as_deref().unwrap_or_default();
+        let phone = self.phone_number_id().as_str();
+        let key = format!("whatsapp:send:{scope}:{phone}");
+        let result = attempt(&key, Limit::per_minute(budget))
+            .await
+            .map_err(|_| Error::RateLimiterUnavailable)?;
+        result.map(|_| ()).map_err(|error| {
+            let retry_after_seconds = error
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()?.parse().ok())
+                .unwrap_or(1);
+            metrics::counter!("whatsapp.outbound.local_throttled").increment(1);
+            Error::LocalRateLimited {
+                retry_after_seconds,
+            }
+        })
     }
 
     async fn post<T: DeserializeOwned>(&self, body: &impl Serialize) -> Result<T, Error> {
@@ -272,6 +314,7 @@ pub struct Recipient {
     client: WhatsAppClient,
     recipient: String,
     reply_to: Option<String>,
+    correlation: Option<CorrelationId>,
 }
 
 impl Recipient {
@@ -281,37 +324,173 @@ impl Recipient {
         self
     }
 
+    /// Attaches non-sensitive application data that Meta can return in status webhooks.
+    ///
+    /// This is a correlation value. Meta does not use it to deduplicate sends.
+    pub fn correlation_id(mut self, id: CorrelationId) -> Self {
+        self.correlation = Some(id);
+        self
+    }
+
     /// Sends the message and returns Meta's acceptance response.
     ///
     /// Network and timeout failures can leave an uncertain outcome. The request is never
-    /// automatically retried.
+    /// automatically retried. With delivery tracking enabled, a local write failure is logged
+    /// and the accepted response is still returned.
     pub async fn send(self, message: impl Into<Message>) -> Result<SendResponse, Error> {
-        let message = message.into();
+        Ok(self.send_message(message.into()).await?.response)
+    }
+
+    /// Sends the message and returns both Meta's acceptance and the local tracking outcome.
+    #[cfg(feature = "delivery-tracking")]
+    pub async fn send_tracked(self, message: impl Into<Message>) -> Result<TrackedSend, Error> {
+        self.send_message(message.into()).await
+    }
+
+    async fn send_message(self, message: Message) -> Result<SendOutcome, Error> {
         message.validate(self.client.phone_number_id())?;
-        let recipient = WhatsAppId::new(self.recipient)?;
+        self.send_prepared(&message).await
+    }
+
+    pub(crate) async fn send_prepared(
+        self,
+        message: &impl Serialize,
+    ) -> Result<SendOutcome, Error> {
+        let recipient = valid_recipient(self.recipient)?;
         let address = if recipient_number(recipient.as_str()) {
             Address::To(&recipient)
-        } else if scoped_user_id(recipient.as_str()) {
-            Address::Recipient(&recipient)
         } else {
-            return Err(Error::InvalidMessage(
-                "recipient must be an international phone number or business-scoped user ID",
-            ));
+            Address::Recipient(&recipient)
         };
         let reply = self.reply_to.map(MessageId::new).transpose()?;
-        let response: SendResponse = self
+        self.client.check_rate_limit().await?;
+        let started = std::time::Instant::now();
+        let response = self
             .client
-            .post(&SendRequest {
+            .post::<SendResponse>(&SendRequest {
                 messaging_product: "whatsapp",
                 recipient_type: "individual",
                 address,
                 context: reply.as_ref().map(|message_id| ReplyContext { message_id }),
-                message: &message,
+                message,
+                biz_opaque_callback_data: self.correlation.as_ref(),
             })
-            .await?;
-        if response.messages.is_empty() {
-            return Err(Error::Deserialization);
+            .await
+            .and_then(|response| {
+                if response.messages.is_empty() {
+                    Err(Error::Deserialization)
+                } else {
+                    Ok(response)
+                }
+            });
+        metrics::counter!("whatsapp.outbound.requests").increment(1);
+        metrics::histogram!("whatsapp.outbound.duration_seconds")
+            .record(started.elapsed().as_secs_f64());
+        if response.as_ref().is_err_and(Error::is_outcome_unknown) {
+            metrics::counter!("whatsapp.outbound.ambiguous").increment(1);
         }
-        Ok(response)
+        tracing::info!(
+            target: "whatsapp",
+            event = "outbound.send",
+            accepted = response.is_ok(),
+            ambiguous = response.as_ref().is_err_and(Error::is_outcome_unknown),
+            provider_throttled = response.as_ref().is_err_and(Error::is_rate_limited),
+            duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+        );
+        let response = response?;
+        #[cfg(feature = "delivery-tracking")]
+        let tracking = self
+            .client
+            .record_acceptance(&response, self.correlation.as_ref())
+            .await;
+        Ok(SendOutcome {
+            response,
+            #[cfg(feature = "delivery-tracking")]
+            tracking,
+        })
+    }
+
+    #[cfg(feature = "queue")]
+    pub(crate) fn into_queued(
+        self,
+        message: Message,
+    ) -> Result<
+        (
+            crate::prepared_message::PreparedMessage,
+            WhatsAppId,
+            Option<MessageId>,
+            Option<CorrelationId>,
+        ),
+        Error,
+    > {
+        let recipient = valid_recipient(self.recipient)?;
+        let reply = self.reply_to.map(MessageId::new).transpose()?;
+        let message = crate::prepared_message::PreparedMessage::new(&self.client, message)?;
+        Ok((message, recipient, reply, self.correlation))
+    }
+}
+
+pub(crate) fn valid_recipient(value: String) -> Result<WhatsAppId, Error> {
+    let recipient = WhatsAppId::new(value)?;
+    if recipient_number(recipient.as_str()) || scoped_user_id(recipient.as_str()) {
+        return Ok(recipient);
+    }
+    Err(Error::InvalidMessage(
+        "recipient must be an international phone number or business-scoped user ID",
+    ))
+}
+
+#[cfg(not(feature = "delivery-tracking"))]
+pub(crate) struct SendOutcome {
+    pub(crate) response: SendResponse,
+}
+
+#[cfg(feature = "delivery-tracking")]
+type SendOutcome = TrackedSend;
+
+/// Local recording status for a message that Meta has already accepted.
+#[cfg(feature = "delivery-tracking")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackingOutcome {
+    /// Delivery tracking was disabled or the client was built without a Laravel connection.
+    Disabled,
+    /// The provider acceptance was recorded locally.
+    Recorded,
+    /// Meta accepted the send and the local acceptance record could not be written.
+    Unavailable,
+}
+
+/// Meta's successful response and the outcome of recording that acceptance.
+#[cfg(feature = "delivery-tracking")]
+pub struct TrackedSend {
+    /// Successful API acceptance.
+    pub response: SendResponse,
+    /// Local recording outcome. A failed write must never trigger a resend.
+    pub tracking: TrackingOutcome,
+}
+
+#[cfg(feature = "delivery-tracking")]
+impl WhatsAppClient {
+    async fn record_acceptance(
+        &self,
+        response: &SendResponse,
+        correlation: Option<&CorrelationId>,
+    ) -> TrackingOutcome {
+        if self.connection_name().is_none()
+            || Context::current().is_none()
+            || !crate::reliability::settings().delivery_tracking
+        {
+            return TrackingOutcome::Disabled;
+        }
+        if let Ok(tracker) = self.deliveries()
+            && tracker
+                .accepted(response, correlation.map(CorrelationId::as_str))
+                .await
+                .is_ok()
+        {
+            return TrackingOutcome::Recorded;
+        }
+        tracing::warn!(target: "whatsapp", event = "delivery.acceptance_record_failed");
+        TrackingOutcome::Unavailable
     }
 }

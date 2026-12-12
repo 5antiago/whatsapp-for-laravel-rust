@@ -7,7 +7,8 @@ license = "MIT"
 description = "An expressive, type-safe, and Laravel-native integration for the WhatsApp Cloud API. Built for Rust, designed for Laravel."
 readme = "README.md"
 documentation = "https://docs.rs/whatsapp-for-laravel-rust"
-include = ["/src/", "/tests/", "/examples/", "/docs/", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md", "/AGENTS.md", "/.env.example"]
+repository = "https://github.com/5antiago/whatsapp-for-laravel-rust"
+include = ["/src/", "/tests/", "/examples/", "/docs/", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md", "/AGENTS.md", "/.env.example", "/build.rs", "/database/"]
 keywords = ["laravel", "whatsapp", "messaging", "webhooks"]
 categories = ["api-bindings", "web-programming"]
 
@@ -16,12 +17,18 @@ default = ["media", "webhooks"]
 webhooks = ["dep:hex", "dep:hmac", "dep:sha2", "dep:subtle", "dep:serde_urlencoded"]
 media = ["dep:base64", "dep:hex", "dep:sha2", "dep:tempfile", "dep:tokio"]
 testing = []
+queue = ["laravel/database-sqlite"]
+durable-inbox = ["webhooks", "queue", "dep:tokio", "laravel/database-postgres"]
+delivery-tracking = ["laravel/database-postgres", "laravel/database-sqlite"]
+notifications = []
 
 [dependencies]
 laravel = { package = "laravel-rust", version = "0.2", default-features = false }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
+tracing = "0.1"
+metrics = "0.24"
 url = "2"
 emojis = { version = "0.9.1", default-features = false }
 base64 = { version = "0.22", optional = true }
@@ -37,3 +44,8 @@ tokio = { version = "1", features = ["fs", "io-util", "rt", "time"], optional = 
 name = "chatbot"
 path = "examples/chatbot/main.rs"
 required-features = ["media", "webhooks"]
+
+[[example]]
+name = "reliability"
+path = "examples/reliability/main.rs"
+required-features = ["durable-inbox", "delivery-tracking", "notifications"]

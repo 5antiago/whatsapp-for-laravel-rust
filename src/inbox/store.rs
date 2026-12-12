@@ -21,6 +21,7 @@ pub(super) struct Claim {
     pub connection: Option<String>,
     pub payload: String,
     pub attempts: i64,
+    pub lag_seconds: i64,
     generation: i64,
 }
 
@@ -40,6 +41,7 @@ pub(super) struct StateStats {
     pub state: String,
     pub count: i64,
     pub oldest_at: i64,
+    pub oldest_age_seconds: i64,
     pub stale: i64,
 }
 
@@ -133,7 +135,7 @@ impl Store {
                  ready_at = DB_LIVE + $3, dispatch_at = DB_LIVE + $3
              WHERE scope = $1 AND id = $2 AND ready_at <= DB_NOW AND attempts < $4
                  AND state IN ('pending', 'retry', 'processing')
-             RETURNING id, connection, payload, attempts, generation",
+             RETURNING id, connection, payload, attempts, generation, DB_LIVE - created_at AS lag_seconds",
         )
         .bind(self.scope.as_str())
         .bind(id)
@@ -180,36 +182,43 @@ impl Store {
         limit: i64,
         max_attempts: u32,
         dispatch_cooldown_seconds: u32,
-    ) -> laravel::Result<Vec<i64>> {
+        connection: Option<&str>,
+    ) -> laravel::Result<(Vec<i64>, u64)> {
         let limit = limit.clamp(0, 1_000);
         let max_attempts = i64::from(max_attempts);
-        self.timed(
-            "UPDATE whatsapp_inbox
+        let exhausted = self
+            .timed(
+                "UPDATE whatsapp_inbox
              SET state = 'failed', terminal_at = DB_NOW,
                  error_code = CASE WHEN state = 'processing' THEN 'lease_expired'
                                    ELSE 'attempts_exhausted' END
              WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
                  AND ready_at <= DB_NOW AND attempts >= $2
+                 AND (CAST($4 AS TEXT) IS NULL OR connection = $4)
                  AND id IN (SELECT id FROM whatsapp_inbox
                             WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
                                 AND ready_at <= DB_NOW AND attempts >= $2
+                                AND (CAST($4 AS TEXT) IS NULL OR connection = $4)
                             ORDER BY ready_at, id LIMIT $3)",
-        )
-        .bind(self.scope.as_str())
-        .bind(max_attempts)
-        .bind(limit)
-        .update()
-        .await
-        .map_err(redact)?;
+            )
+            .bind(self.scope.as_str())
+            .bind(max_attempts)
+            .bind(limit)
+            .bind(connection)
+            .update()
+            .await
+            .map_err(redact)?;
 
         self.timed(
             "UPDATE whatsapp_inbox
              SET dispatch_at = DB_NOW + $4
              WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
                  AND dispatch_at <= DB_NOW AND ready_at <= DB_NOW AND attempts < $2
+                 AND (CAST($5 AS TEXT) IS NULL OR connection = $5)
                  AND id IN (SELECT id FROM whatsapp_inbox
                             WHERE scope = $1 AND state IN ('pending', 'retry', 'processing')
                                 AND dispatch_at <= DB_NOW AND ready_at <= DB_NOW AND attempts < $2
+                                AND (CAST($5 AS TEXT) IS NULL OR connection = $5)
                             ORDER BY dispatch_at, id LIMIT $3)
              RETURNING id",
         )
@@ -217,15 +226,17 @@ impl Store {
         .bind(max_attempts)
         .bind(limit)
         .bind(i64::from(dispatch_cooldown_seconds))
+        .bind(connection)
         .update_returning_all_as::<Inserted>()
         .await
-        .map(|rows| rows.into_iter().map(|row| row.id).collect())
+        .map(|rows| (rows.into_iter().map(|row| row.id).collect(), exhausted))
         .map_err(redact)
     }
 
     pub(super) async fn stats(&self, connection: Option<&str>) -> laravel::Result<Vec<StateStats>> {
         self.timed(
             "SELECT state, COUNT(*) AS count, MIN(created_at) AS oldest_at,
+                 DB_NOW - MIN(created_at) AS oldest_age_seconds,
                  COUNT(CASE WHEN state = 'processing' AND ready_at <= DB_NOW THEN 1 END) AS stale
              FROM whatsapp_inbox
              WHERE scope = $1 AND (CAST($2 AS TEXT) IS NULL OR connection = $2)

@@ -31,6 +31,11 @@ mod queue_tables {
 }
 
 fn application(mode: WebhookProcessingMode) -> ApplicationBuilder {
+    with_database(mode, "sqlite::memory:".to_owned())
+}
+
+fn with_database(mode: WebhookProcessingMode, url: String) -> ApplicationBuilder {
+    let sqlite = url.starts_with("sqlite:");
     Application::configure()
         .replace_env(Env::from_iter([
             ("APP_ENV", "testing"),
@@ -44,8 +49,8 @@ fn application(mode: WebhookProcessingMode) -> ApplicationBuilder {
             providers.add(WhatsAppServiceProvider);
         })
         .with_config(move |config, _| {
-            let mut database = ConnectionConfig::new("sqlite::memory:");
-            database.max_connections = 1;
+            let mut database = ConnectionConfig::new(url.clone());
+            database.max_connections = if sqlite { 1 } else { 8 };
             database.idle_timeout = None;
             database.max_lifetime = None;
             config.database.default = "inbox-db".into();
@@ -406,8 +411,8 @@ async fn terminal_failures_are_redacted_and_require_explicit_retry() {
         .await
         .assert_successful()
         .assert_output_contains("code=dispatch_failed")
-        .assert_output_doesnt_contain(TEXT)
-        .assert_output_doesnt_contain(APP_SECRET);
+        .assert_output_missing(TEXT)
+        .assert_output_missing(APP_SECRET);
     app.command("whatsapp:inbox:recover")
         .await
         .assert_successful()
@@ -431,4 +436,254 @@ async fn terminal_failures_are_redacted_and_require_explicit_retry() {
         .await,
         id
     );
+}
+
+#[laravel::test]
+#[ignore = "requires WHATSAPP_TEST_POSTGRES_URL pointing to a disposable empty database"]
+async fn postgres_migrates_recovers_and_processes_a_concurrent_replay() {
+    let url = std::env::var("WHATSAPP_TEST_POSTGRES_URL").expect("PostgreSQL integration test URL");
+    let seen = Arc::new(AtomicUsize::new(0));
+    let app = with_database(WebhookProcessingMode::Durable, url)
+        .with_events({
+            let seen = Arc::clone(&seen);
+            move |events, _| {
+                events.listen(move |_event: Event<MessageReceived>| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    let body = envelope(&[entry(
+        "100",
+        &[message("wamid.postgres-1"), message("wamid.postgres-2")],
+    )]);
+    let (first, second) = tokio::join!(signed_request(&app, &body), signed_request(&app, &body));
+    first.assert_ok();
+    second.assert_ok();
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE state = 'pending'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(seen.load(Ordering::Relaxed), 0);
+    install_queue_tables(&app).await;
+    app.command("whatsapp:doctor --probe-queue")
+        .await
+        .assert_successful()
+        .assert_output_contains("Queue reachable");
+    app.command("whatsapp:inbox:recover")
+        .await
+        .assert_successful()
+        .assert_output_contains("Submitted 2.");
+    work(&app).await;
+    assert_eq!(seen.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE state = 'processed'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+}
+
+#[laravel::test]
+async fn optionally_encrypts_inbox_payloads_and_decrypts_them_in_the_worker() {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let app = application(WebhookProcessingMode::Durable)
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Gcm,
+            ));
+            config
+                .section_mut::<WhatsAppReliabilityConfig>()
+                .encrypt_webhook_payloads = true;
+        })
+        .with_events({
+            let seen = Arc::clone(&seen);
+            move |events, _| {
+                events.listen(move |event: Event<MessageReceived>| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        assert_eq!(event.message.text(), TEXT);
+                        seen.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    install_queue_tables(&app).await;
+    let body = envelope(&[entry("100", &[message("wamid.encrypted")])]);
+    signed_request(&app, &body).await.assert_ok();
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE payload LIKE 'encrypted:v1:%'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE payload LIKE '%private inbound content%'"
+        )
+        .await,
+        0
+    );
+    work(&app).await;
+    assert_eq!(seen.load(Ordering::Relaxed), 1);
+}
+
+#[laravel::test]
+#[ignore = "local load test with verified database and queue effects"]
+async fn measure_webhook_intake() {
+    use std::time::Instant;
+    const CONCURRENCY: usize = 8;
+    const BATCH: usize = 16;
+    const ROUNDS: usize = 5;
+    let app = application(WebhookProcessingMode::Durable).create();
+    app.command("migrate").await.assert_successful();
+    install_queue_tables(&app).await;
+    let mut stored = 0_i64;
+    for round in 0..ROUNDS {
+        for workload in ["unique", "duplicate", "mixed"] {
+            let requests: Vec<_> = (0..CONCURRENCY)
+                .map(|request| {
+                    let messages: Vec<_> = (0..BATCH)
+                        .map(|event| {
+                            let kind = if workload == "mixed" && event % 2 == 0 {
+                                "mixed"
+                            } else {
+                                "unique"
+                            };
+                            message(&format!("wamid.load-{round}-{kind}-{request}-{event}"))
+                        })
+                        .collect();
+                    let body = envelope(&[entry("100", &messages)]);
+                    (signature(&body), body)
+                })
+                .collect();
+            let app_ref = &app;
+            let started = Instant::now();
+            let latencies =
+                laravel::task::map(requests, CONCURRENCY, move |(signature, body)| async move {
+                    let request_at = Instant::now();
+                    let response = app_ref
+                        .post(PATH)
+                        .header("x-hub-signature-256", signature)
+                        .body(body)
+                        .await;
+                    response.assert_ok();
+                    Ok::<_, std::convert::Infallible>(request_at.elapsed().as_secs_f64() * 1000.0)
+                })
+                .await
+                .unwrap();
+            let seconds = started.elapsed().as_secs_f64();
+            let mut latencies = latencies;
+            latencies.sort_unstable_by(f64::total_cmp);
+            stored += match workload {
+                "unique" => (CONCURRENCY * BATCH) as i64,
+                "mixed" => (CONCURRENCY * BATCH / 2) as i64,
+                _ => 0,
+            };
+            assert_eq!(
+                count(&app, "SELECT COUNT(*) FROM whatsapp_inbox").await,
+                stored
+            );
+            assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, stored);
+            println!(
+                "round={round} workload={workload} requests={CONCURRENCY} events_per_request={BATCH} elapsed_s={seconds:.6} p50_ms={:.3} max_ms={:.3} events_per_s={:.0} persisted_total={stored}",
+                latencies[CONCURRENCY / 2 - 1],
+                latencies[CONCURRENCY - 1],
+                (CONCURRENCY * BATCH) as f64 / seconds,
+            );
+        }
+    }
+    let started = Instant::now();
+    work(&app).await;
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE state = 'processed'"
+        )
+        .await,
+        stored
+    );
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM jobs").await, 0);
+    println!(
+        "processed={stored} elapsed_s={seconds:.6} events_per_s={:.0}",
+        stored as f64 / seconds
+    );
+}
+
+#[laravel::test]
+async fn listener_failure_stays_scheduled_until_the_persisted_retry_is_due() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = application(WebhookProcessingMode::Durable)
+        .with_events({
+            let calls = Arc::clone(&calls);
+            move |events, _| {
+                events.listen(move |_event: Event<MessageReceived>| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                            return Err(laravel::abort_with(500, "test listener failure"));
+                        }
+                        Ok(())
+                    }
+                });
+            }
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    install_queue_tables(&app).await;
+    let body = envelope(&[entry("100", &[message("wamid.retry")])]);
+    signed_request(&app, &body).await.assert_ok();
+    work(&app).await;
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE state = 'retry' AND attempts = 1"
+        )
+        .await,
+        1
+    );
+    app.command("whatsapp:inbox:recover")
+        .await
+        .assert_successful()
+        .assert_output_contains("Submitted 0.");
+    app.scope(async || {
+        db::default_connection()
+            .unwrap()
+            .query("UPDATE whatsapp_inbox SET ready_at = 0, dispatch_at = 0 WHERE state = 'retry'")
+            .update()
+            .await
+            .unwrap()
+    })
+    .await;
+    app.command("whatsapp:inbox:recover")
+        .await
+        .assert_successful()
+        .assert_output_contains("Submitted 1.");
+    work(&app).await;
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM whatsapp_inbox WHERE state = 'processed' AND attempts = 2"
+        )
+        .await,
+        1
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }

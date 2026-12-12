@@ -14,9 +14,7 @@ use laravel::container::Registrar;
 use laravel::context::Context;
 use laravel::db::AnyConnection;
 
-use crate::{
-    Error, MessageId, PhoneNumberId, SendResponse, WhatsAppClient, WhatsAppReliabilityConfig,
-};
+use crate::{Error, MessageId, SendResponse, WhatsAppClient, WhatsAppReliabilityConfig};
 use persistence::{Observation, Scope};
 
 laravel::db::migrations!(fn migrations = "database/deliveries");

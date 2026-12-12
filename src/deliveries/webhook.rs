@@ -8,6 +8,7 @@ use super::{DeliveryStatus, DeliveryTracker, now};
 
 pub(crate) async fn observe(event: &NormalizedEvent) -> laravel::Result<()> {
     if !matches!(event.kind, EventKind::Status)
+        || event.raw["recipient_type"].as_str() == Some("group")
         || !laravel::config()
             .get::<WhatsAppReliabilityConfig>()
             .is_some_and(|settings| settings.delivery_tracking)
@@ -44,8 +45,8 @@ pub(crate) async fn observe(event: &NormalizedEvent) -> laravel::Result<()> {
         .and_then(|error| error["code"].as_u64())
         .and_then(|code| u32::try_from(code).ok());
     let key = format!(
-        "v1:{:x}:{occurred_at}",
-        Sha256::digest(original_status.as_bytes())
+        "v1:{}:{occurred_at}:{error_code:?}",
+        hex::encode(Sha256::digest(original_status.as_bytes()))
     );
     let observation = Observation {
         message_id: &message_id,
@@ -58,6 +59,7 @@ pub(crate) async fn observe(event: &NormalizedEvent) -> laravel::Result<()> {
 
     let tracker = DeliveryTracker::new(&client)?;
     persistence::record(&tracker.connection, &tracker.scope, now()?, &[observation]).await?;
+    metrics::counter!("whatsapp.delivery.status_updates", "status" => status.as_str()).increment(1);
     tracing::debug!(target: "whatsapp", event = "delivery.observed", status = status.as_str());
     Ok(())
 }

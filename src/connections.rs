@@ -79,6 +79,10 @@ impl WhatsAppConnections {
         })))
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.0.by_name.len()
+    }
+
     /// Returns the configured default client, or an error for a webhook-only application.
     pub fn default_connection(&self) -> Result<WhatsAppClient, Error> {
         self.connection(

@@ -13,6 +13,11 @@ use super::persistence::{self, Observation};
 use super::{DeliveryStatus, DeliveryTracker};
 
 fn application() -> Application {
+    with_database("sqlite::memory:".to_owned())
+}
+
+fn with_database(url: String) -> Application {
+    let sqlite = url.starts_with("sqlite:");
     Application::configure()
         .replace_env(Env::from_iter([
             ("APP_ENV", "testing"),
@@ -21,9 +26,9 @@ fn application() -> Application {
         .with_providers(|providers| {
             providers.add(WhatsAppServiceProvider);
         })
-        .with_config(|config, _| {
-            let mut database = DatabaseConnection::new("sqlite::memory:");
-            database.max_connections = 1;
+        .with_config(move |config, _| {
+            let mut database = DatabaseConnection::new(url.clone());
+            database.max_connections = if sqlite { 1 } else { 8 };
             database.idle_timeout = None;
             database.max_lifetime = None;
             config.database.default = "delivery-test".into();
@@ -155,6 +160,68 @@ async fn records_distinct_delivery_evidence_and_prunes_only_the_matching_scope()
         );
         assert!(tracker.find(&message_id).await.unwrap().is_none());
         assert!(tracker.history(&message_id).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[laravel::test]
+#[ignore = "requires WHATSAPP_TEST_POSTGRES_URL pointing to a disposable empty database"]
+async fn postgres_projects_concurrent_delivery_statuses_transactionally() {
+    let url = std::env::var("WHATSAPP_TEST_POSTGRES_URL").expect("PostgreSQL integration test URL");
+    let app = with_database(url);
+    app.command("migrate --force").await.assert_successful();
+    app.scope(async || {
+        let tracker = whatsapp().await.unwrap().deliveries().unwrap();
+        let id = MessageId::new("wamid.concurrent-postgres-delivery").unwrap();
+        let observations = [
+            Observation {
+                message_id: &id,
+                key: "read:30",
+                status: DeliveryStatus::Read,
+                occurred_at: 30,
+                error_code: None,
+                correlation: None,
+            },
+            Observation {
+                message_id: &id,
+                key: "sent:20",
+                status: DeliveryStatus::Sent,
+                occurred_at: 20,
+                error_code: None,
+                correlation: None,
+            },
+            Observation {
+                message_id: &id,
+                key: "failed:40",
+                status: DeliveryStatus::Failed,
+                occurred_at: 40,
+                error_code: Some(131026),
+                correlation: None,
+            },
+        ];
+        let recording = |event| {
+            persistence::record(
+                &tracker.connection,
+                &tracker.scope,
+                50,
+                std::slice::from_ref(event),
+            )
+        };
+        let (read, sent, failed, duplicate) = tokio::join!(
+            recording(&observations[0]),
+            recording(&observations[1]),
+            recording(&observations[2]),
+            recording(&observations[0]),
+        );
+        for result in [read, sent, failed, duplicate] {
+            result.unwrap();
+        }
+        let status = tracker.find(&id).await.unwrap().unwrap();
+        assert_eq!(status.status, DeliveryStatus::Read);
+        assert_eq!(status.read_at, Some(30));
+        assert_eq!(status.sent_at, Some(20));
+        assert_eq!(status.failed_at, Some(40));
+        assert_eq!(tracker.history(&id).await.unwrap().len(), 3);
     })
     .await;
 }

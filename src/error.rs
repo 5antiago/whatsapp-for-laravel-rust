@@ -131,6 +131,54 @@ pub enum Error {
     #[error("could not write the WhatsApp media destination")]
     MediaOutput,
 
+    /// The local Laravel rate limiter rejected a send before it contacted Meta.
+    #[error("the configured WhatsApp send limit was reached")]
+    LocalRateLimited {
+        /// Earliest suggested retry delay in seconds.
+        retry_after_seconds: u64,
+    },
+
+    /// Laravel could not complete the optional read-only queue check.
+    #[error("WhatsApp queue probe failed; check the configured Laravel backend")]
+    OperationalQueueProbe,
+
+    /// Laravel could not encrypt or decrypt a captured webhook payload.
+    #[error(
+        "WhatsApp webhook payload encryption failed; check Laravel APP_KEY and APP_PREVIOUS_KEYS"
+    )]
+    WebhookEncryption,
+
+    /// A local send budget was configured, but its cache did not accept the check.
+    #[error("the Laravel cache could not enforce the configured WhatsApp send limit")]
+    RateLimiterUnavailable,
+
+    /// An enabled reliability operation could not use the configured database.
+    #[cfg(any(feature = "durable-inbox", feature = "delivery-tracking"))]
+    #[error("WhatsApp persistence is unavailable; check the database and WhatsApp migrations")]
+    Persistence,
+
+    /// Laravel did not accept a WhatsApp job.
+    #[cfg(feature = "queue")]
+    #[error("WhatsApp could not submit a job; check the configured Laravel queue")]
+    QueueUnavailable,
+
+    /// A queued message did not fit the payload limit or application encryption was unavailable.
+    #[cfg(feature = "queue")]
+    #[error(
+        "could not encode or decrypt the WhatsApp job; check its size and the Laravel application keys"
+    )]
+    QueuePayload,
+
+    /// A verified event could not be processed by the worker.
+    #[cfg(all(feature = "webhooks", feature = "queue"))]
+    #[error("WhatsApp webhook event processing failed")]
+    WebhookProcessingFailed,
+
+    /// The normalized events exceed the processing mode's bounded payload budget.
+    #[cfg(feature = "webhooks")]
+    #[error("WhatsApp webhook exceeds the configured processing mode's payload budget")]
+    WebhookProcessingLimit,
+
     /// The webhook signature was missing, malformed, or did not match.
     #[cfg(feature = "webhooks")]
     #[error("invalid WhatsApp webhook signature")]
@@ -197,13 +245,14 @@ impl Error {
 
     /// Whether the response indicates a throttle, without implying that a retry is safe.
     pub fn is_rate_limited(&self) -> bool {
-        self.meta_error().is_some_and(|error| {
-            error.status == 429
-                || matches!(
-                    error.code,
-                    Some(4 | 17 | 32 | 613 | 130429 | 131048 | 131056)
-                )
-        })
+        matches!(self, Self::LocalRateLimited { .. })
+            || self.meta_error().is_some_and(|error| {
+                error.status == 429
+                    || matches!(
+                        error.code,
+                        Some(4 | 17 | 32 | 613 | 130429 | 131048 | 131056)
+                    )
+            })
     }
 
     /// Whether an operation may have reached Meta without a trustworthy outcome.

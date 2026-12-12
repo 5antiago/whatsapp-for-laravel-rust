@@ -117,6 +117,7 @@ pub enum MediaOperation {
 
 impl MediaOperation {
     fn failed(self, source: Error) -> Error {
+        tracing::debug!(target: "whatsapp", event = "media.failed", operation = %self);
         Error::Media {
             operation: self,
             source: Box::new(source),
