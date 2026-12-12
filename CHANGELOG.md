@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Add optional queued and durable webhook processing. The durable inbox commits verified events before acknowledgement and recovers undelivered jobs or expired claims.
 - Track API acceptance and provider status on PostgreSQL and SQLite. Preserve Meta's acceptance response if local delivery tracking fails.
