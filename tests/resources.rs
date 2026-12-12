@@ -10,6 +10,138 @@ use whatsapp_for_laravel_rust::{ConnectionConfig, UploadHandle, WhatsAppClient, 
 fn app() -> Application {
     Application::configure().create()
 }
+
+const COMMERCE: &str = "https://graph.facebook.com/v27.0/123/whatsapp_commerce_settings*";
+
+#[laravel::test(app=app)]
+async fn an_empty_profile_still_requires_a_record() {
+    let http = client::fake()
+        .with("*", json!({"data":[]}))
+        .prevent_stray_requests();
+    let error = account().profile().get().await.err().unwrap();
+    assert!(!error.is_outcome_unknown());
+    http.assert_sent_count(1);
+}
+
+#[laravel::test(app=app)]
+async fn commerce_preserves_http_errors_without_exposing_remote_text() {
+    let http = client::fake()
+        .with(
+            COMMERCE,
+            client::sequence()
+                .push(client::response().status(403).json(json!({"error":{
+                    "code":10, "message":"private-name", "error_data":{"details":"test-token"}
+                }})))
+                .push(client::response().status(502).body("private-name")),
+        )
+        .prevent_stray_requests();
+    let client = account();
+    let denied = client.commerce().settings().await.err().unwrap();
+    assert!(denied.is_authorization_failure());
+    let meta = denied.meta_error().unwrap();
+    assert_eq!(meta.code, Some(10));
+    assert_eq!(meta.message.as_deref(), Some("private-name"));
+    assert_eq!(meta.details.as_ref().unwrap()["details"], "[redacted]");
+    let gateway = client.commerce().settings().await.err().unwrap();
+    assert_eq!(gateway.meta_error().unwrap().status, 502);
+    for secret in ["test-token", "private-name"] {
+        assert!(!format!("{denied} {denied:?} {gateway} {gateway:?}").contains(secret));
+    }
+    http.assert_sent_count(2);
+}
+
+#[laravel::test(app=app)]
+async fn commerce_rejects_ambiguous_records_and_undocumented_wire_types() {
+    let invalid = [
+        json!({"data":[{},{}]}),
+        json!({"is_cart_enabled":true,"is_catalog_visible":false}),
+        json!({"data":{"is_cart_enabled":true,"is_catalog_visible":false}}),
+        json!({"data":[{"is_cart_enabled":1}]}),
+        json!({"data":[{"is_catalog_visible":"false"}]}),
+        json!({"data":[{"is_cart_enabled":"1"}]}),
+        json!({"data":[null]}),
+        json!({"data":[[true,false]]}),
+        json!({"data":[{"unrelated":true}]}),
+        json!({"error":{"code":10},"data":[]}),
+        json!([[]]),
+        json!({}),
+    ];
+    let responses = invalid
+        .iter()
+        .fold(client::sequence(), |seq, body| seq.push(body.clone()));
+    let http = client::fake()
+        .with(COMMERCE, responses)
+        .prevent_stray_requests();
+    let client = account();
+    for body in &invalid {
+        let error = client
+            .commerce()
+            .settings()
+            .await
+            .err()
+            .expect("invalid response");
+        assert!(!error.is_outcome_unknown(), "{body}");
+    }
+    http.assert_sent_count(invalid.len());
+}
+
+#[laravel::test(app=app)]
+async fn commerce_distinguishes_empty_invalid_and_unexpected_reads_from_uncertain_writes() {
+    let http = client::fake()
+        .with(
+            COMMERCE,
+            client::sequence()
+                .push(client::response().status(204))
+                .push(client::response().body("{\"private-name\":"))
+                .push(json!({"data":null}))
+                .push(client::response().body("private-name")),
+        )
+        .prevent_stray_requests();
+    let client = account();
+    for reason in ["empty", "invalid JSON", "unexpected"] {
+        let error = client.commerce().settings().await.err().unwrap();
+        assert!(!error.is_outcome_unknown());
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!format!("{error} {error:?}").contains("private-name"));
+    }
+    let write = client
+        .commerce()
+        .update_settings(CommerceSettings {
+            is_cart_enabled: Some(true),
+            is_catalog_visible: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(write.is_outcome_unknown());
+    assert!(!format!("{write} {write:?}").contains("private-name"));
+    http.assert_sent_count(4);
+}
+
+#[laravel::test(app=app)]
+async fn commerce_preserves_unknown_flags_in_a_single_read() {
+    let http = client::fake().with(COMMERCE, client::sequence()
+        .push(json!({"data":[]}))
+        .push(json!({"data":[{"id":"123","is_cart_enabled":true,"is_catalog_visible":false}]}))
+        .push(json!({"data":[{"is_cart_enabled":true}]}))
+        .push(json!({"data":[{"is_cart_enabled":null,"is_catalog_visible":null}]}))
+        .push(json!({"data":[{"id":"123"}]}))
+    ).prevent_stray_requests();
+    let client = account();
+    for expected in [
+        (None, None),
+        (Some(true), Some(false)),
+        (Some(true), None),
+        (None, None),
+        (None, None),
+    ] {
+        let settings = client.commerce().settings().await.unwrap();
+        assert_eq!(
+            (settings.is_cart_enabled, settings.is_catalog_visible),
+            expected
+        );
+    }
+    http.assert_sent_count(5);
+}
 fn account() -> WhatsAppClient {
     WhatsAppClient::new(
         ConnectionConfig::new("test-token", "123", "v27.0").business_account_id("456"),

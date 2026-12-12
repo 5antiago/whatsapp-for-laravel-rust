@@ -211,11 +211,29 @@ impl<'a> Commerce<'a> {
         format!("{}/whatsapp_commerce_settings", self.0.phone())
     }
     /// Read the selected phone's commerce settings where available.
+    /// An empty data array leaves both flags unknown.
     pub async fn settings(&self) -> Result<CommerceSettings, Error> {
-        self.0
-            .get::<Records<CommerceSettings>>(&self.path(), &[])
-            .await?
-            .one()
+        let mut response: Value = self.0.get(&self.path(), &[]).await?;
+        if response.get("error").is_some() {
+            return Err(Error::UnexpectedReadResponse);
+        }
+        let Some(Value::Array(rows)) = response.get_mut("data") else {
+            return Err(Error::UnexpectedReadResponse);
+        };
+        match rows.as_mut_slice() {
+            [] => Ok(CommerceSettings {
+                is_cart_enabled: None,
+                is_catalog_visible: None,
+            }),
+            [row]
+                if row.get("is_cart_enabled").is_some()
+                    || row.get("is_catalog_visible").is_some()
+                    || row.get("id").is_some_and(Value::is_string) =>
+            {
+                serde_json::from_value(row.take()).map_err(|_| Error::UnexpectedReadResponse)
+            }
+            _ => Err(Error::UnexpectedReadResponse),
+        }
     }
     /// Set only the supplied commerce flags on the selected phone.
     pub async fn update_settings(&self, settings: CommerceSettings) -> Result<(), Error> {

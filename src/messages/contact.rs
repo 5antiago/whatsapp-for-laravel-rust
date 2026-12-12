@@ -2,6 +2,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, WhatsAppId};
 
+pub(super) fn serialize_outbound<S: serde::Serializer>(
+    contacts: &[Contact],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use std::borrow::Cow;
+
+    serializer.collect_seq(contacts.iter().map(|contact| {
+        let mut card = Cow::Borrowed(contact);
+        if contact.name.components().iter().all(|part| part.is_none()) {
+            card.to_mut().name.first_name = Some(contact.name.formatted_name.clone());
+        }
+        card
+    }))
+}
+
 /// A contact card shared in a WhatsApp message. Contact fields can contain personal data.
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Contact {
@@ -30,6 +45,7 @@ pub struct Contact {
 
 impl Contact {
     /// Starts a contact card with its required display name.
+    /// When sent without name components, the full display name also serves as the first name.
     pub fn new(formatted_name: impl Into<String>) -> Self {
         Self {
             name: ContactName {
@@ -106,6 +122,17 @@ impl Contact {
         if self.name.formatted_name.trim().is_empty() {
             return Err(Error::InvalidMessage(
                 "a contact requires a nonempty formatted name",
+            ));
+        }
+        if self
+            .name
+            .components()
+            .into_iter()
+            .flatten()
+            .any(|part| part.trim().is_empty())
+        {
+            return Err(Error::InvalidMessage(
+                "contact name components cannot be blank",
             ));
         }
         if self
@@ -209,6 +236,18 @@ pub struct ContactName {
     /// Name suffix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suffix: Option<String>,
+}
+
+impl ContactName {
+    fn components(&self) -> [&Option<String>; 5] {
+        [
+            &self.first_name,
+            &self.last_name,
+            &self.middle_name,
+            &self.prefix,
+            &self.suffix,
+        ]
+    }
 }
 
 /// A postal address on a shared contact card.

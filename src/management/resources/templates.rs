@@ -46,7 +46,7 @@ impl<'a> Templates<'a> {
         id.check_account(self.0.account())?;
         let resource: TemplateResource = self.0.get(id.as_str(), &[("fields", FIELDS)]).await?;
         if &resource.id != id {
-            return Err(Error::Deserialization);
+            return Err(Error::UnexpectedReadResponse);
         }
         Ok(TemplateResource {
             id: id.clone(),

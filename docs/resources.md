@@ -81,11 +81,16 @@ client.profile().update(BusinessProfileUpdate::new()
     .website("https://example.org")).await?;
 let linked = client.commerce().catalogs()?.fetch().await?;
 let settings = client.commerce().settings().await?;
+if settings.is_cart_enabled == Some(true) {
+    // The phone explicitly reports an enabled cart.
+}
 client.commerce().update_settings(CommerceSettings {
     is_catalog_visible: Some(true),
     is_cart_enabled: None,
 }).await?;
 ```
+
+The commerce GET makes one request. The v27.0 schema describes an array with optional boolean fields and shows a single record. This client treats an empty array as no reported settings. A missing or null flag in a recognizable record also yields `None`. Only an explicit JSON `false` yields `Some(false)`. An empty HTTP body, an unrecognized record, multiple records, alternate envelopes and string or numeric flags are errors. HTTP failures retain their status and available Meta details.
 
 Omitted fields remain unchanged. Supplying websites replaces the website list.
 Only `clear_vertical()` sends an explicit empty category, as documented by

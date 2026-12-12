@@ -7,7 +7,7 @@ Version 0.5 supports Laravel Rust 0.3 and Rust 1.99 or later. Set an explicit Me
 ## Install and register
 
 ```sh
-cargo add whatsapp-for-laravel-rust@0.5
+cargo add whatsapp-for-laravel-rust@0.5.1
 ```
 
 The Rust import is `whatsapp_for_laravel_rust`. The default profile uses inline webhooks and needs no queue or database. The [reliability guide](docs/reliability.md) covers asynchronous and durable deployments, and the [example app](examples/reliability/README.md) runs them locally.
@@ -142,6 +142,8 @@ async fn send_details(client: &WhatsAppClient, customer: &str) -> laravel::Resul
     Ok(())
 }
 ```
+
+For [contact messages](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/contacts-messages.md), the example sends “Customer Support” as both `formatted_name` and `first_name`. The package keeps the full name intact. Setting any first, middle or last name, prefix or suffix disables this fallback. Blank display names and blank explicit components fail local validation. Queue jobs and notifications store the prepared payload, so the fix applies to newly prepared messages.
 
 Use a typed `MessageId` for a reaction. Meta can reject deleted messages, other reactions, messages from a different chat, and messages older than 30 days. Removal uses an explicit operation. [Meta reaction messages](https://www.postman.com/meta/whatsapp-business-platform/request/st3lkd6/send-reply-with-reaction-message)
 
@@ -330,7 +332,9 @@ The support bot shows a two-button menu, sends a support-hours document, request
 
 Branch on `Error` or use `is_authentication_failure`, `is_authorization_failure`, and `is_rate_limited`. `Error::Media` identifies the operation that failed. For a response error, `meta_error()` exposes the HTTP status, Graph code and subcode, details, trace identifier, and `Retry-After` header when present. Default formatting omits remote free-form text. Treat fields that you access explicitly as sensitive data.
 
-`is_outcome_unknown()` flags network failures, timeouts, inconclusive success bodies, and server errors. The transport disables retries and redirects. A rate limit or timeout provides no guarantee that repeating a send is safe.
+For successful GETs, `Error::EmptyReadResponse` means the body was empty, `Error::InvalidReadJson` means it could not be parsed and `Error::UnexpectedReadResponse` means the response did not fit the endpoint. These errors leave `is_outcome_unknown()` false. An empty [commerce settings](docs/resources.md) array is valid and leaves both flags unknown.
+
+For writes, `Error::Deserialization` means the response could not confirm the result. `is_outcome_unknown()` also flags network failures, timeouts and server errors. The transport disables retries and redirects. A rate limit or timeout provides no guarantee that repeating a send is safe.
 
 ## Test without Meta
 

@@ -139,7 +139,12 @@ async fn locations_contacts_and_reactions_follow_the_cloud_payloads() {
             json!({"latitude": -31.5375, "longitude": -68.5364, "name": "Main office", "address": "San Juan, Argentina"}),
         ),
         (
-            Message::contacts([contact, Contact::new("Customer Support")]),
+            Message::contacts([
+                contact,
+                Contact::new("Customer Support"),
+                Contact::new("Pepe").phone("+5492641234567"),
+                Contact::new("Dr Lee").last_name("Lee"),
+            ]),
             "contacts",
             json!([
                 {
@@ -151,7 +156,9 @@ async fn locations_contacts_and_reactions_follow_the_cloud_payloads() {
                     "org": {"company": "Lucky Shrub", "title": "Lead Counsel"},
                     "urls": [{"url": "https://example.test"}]
                 },
-                {"name": {"formatted_name": "Customer Support"}}
+                {"name": {"formatted_name": "Customer Support", "first_name": "Customer Support"}},
+                {"name": {"formatted_name": "Pepe", "first_name": "Pepe"}, "phones":[{"phone":"+5492641234567"}]},
+                {"name": {"formatted_name": "Dr Lee", "last_name": "Lee"}}
             ]),
         ),
         (
@@ -263,6 +270,9 @@ async fn invalid_non_interactive_payloads_do_not_start_a_request() {
             .into(),
         Message::contacts([]),
         Message::contacts([Contact::new("  ")]),
+        Message::contacts([Contact::new("").first_name("Pepe")]),
+        Message::contacts([Contact::new("Pepe"), Contact::new("Lee").last_name(" ")]),
+        Message::contacts([Contact::new("Lee").first_name("").last_name("Lee")]),
         Message::contacts([Contact::new("A person").birthday("1900-02-29")]),
         Message::contacts([Contact::new("A person").email(" ")]),
         Message::contacts(std::iter::repeat_n(Contact::new("A person"), 258)),

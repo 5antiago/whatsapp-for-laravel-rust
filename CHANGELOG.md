@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Send the complete formatted contact name as `first_name` when no component was supplied. Reject blank names and blank explicit components before sending or queueing.
+- Return two unknown flags for an empty commerce settings array. Keep malformed responses, multiple records and HTTP failures visible to callers.
+- Distinguish empty, invalid JSON and unexpected GET responses from inconclusive writes. Applications matching `Error::Deserialization` on reads should handle the new read errors described in the [README](README.md).
+
 ## 0.5.0
 
 - Add optional management operations for templates, WABA details, subscribed apps, profiles, phone numbers, catalogs, commerce settings and upload handles. Pagination is explicit and bounded.

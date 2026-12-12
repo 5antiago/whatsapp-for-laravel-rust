@@ -51,12 +51,20 @@ impl Media<'_> {
         request: Request,
     ) -> Result<T, Error> {
         tokio::time::timeout(self.connection.timeout, async {
+            let read = method == Method::GET;
             let mut response = self.open(method, url, request, "application/json").await?;
             if !(200..300).contains(&response.status) {
                 return Err(response.api_error(&self.connection.secrets()).await);
             }
-            let body = response.bounded_body().await?;
-            serde_json::from_slice(&body).map_err(|_| Error::Deserialization)
+            let body = response.bounded_body().await.map_err(|error| match error {
+                Error::Deserialization if read => Error::UnexpectedReadResponse,
+                other => other,
+            })?;
+            if read {
+                Error::read_response(&body)
+            } else {
+                serde_json::from_slice(&body).map_err(|_| Error::Deserialization)
+            }
         })
         .await
         .map_err(|_| Error::Timeout)?

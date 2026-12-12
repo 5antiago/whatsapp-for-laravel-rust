@@ -77,7 +77,19 @@ pub enum Error {
     #[error("could not serialize the WhatsApp request")]
     Serialization,
 
-    /// A successful HTTP response could not confirm the operation.
+    /// A successful GET returned no content.
+    #[error("WhatsApp GET returned an empty response")]
+    EmptyReadResponse,
+
+    /// A successful GET returned malformed JSON.
+    #[error("WhatsApp GET returned invalid JSON")]
+    InvalidReadJson,
+
+    /// A successful GET returned an unusable response.
+    #[error("WhatsApp GET returned an unexpected response format")]
+    UnexpectedReadResponse,
+
+    /// A successful HTTP response could not confirm a write.
     #[error("could not interpret the WhatsApp response; the operation outcome is unknown")]
     Deserialization,
 
@@ -208,6 +220,20 @@ pub enum Error {
 }
 
 impl Error {
+    #[cfg(any(feature = "management", feature = "media"))]
+    pub(crate) fn read_response<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Self> {
+        if bytes.trim_ascii().is_empty() {
+            return Err(Self::EmptyReadResponse);
+        }
+        serde_json::from_slice(bytes).map_err(|error| {
+            if error.is_data() && serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok() {
+                Self::UnexpectedReadResponse
+            } else {
+                Self::InvalidReadJson
+            }
+        })
+    }
+
     pub(crate) fn api(
         status: u16,
         body: &[u8],

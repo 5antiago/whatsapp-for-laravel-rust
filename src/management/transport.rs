@@ -48,6 +48,7 @@ impl Graph<'_> {
         }
         let start = Instant::now();
         let verb = method.as_str().to_owned();
+        let read = method == Method::GET;
         let result = tokio::time::timeout(connection.timeout, async {
             let (status, headers, mut chunks) = if Context::current().is_some() {
                 let pending = transport
@@ -122,7 +123,11 @@ impl Graph<'_> {
             let mut bytes = Vec::new();
             while let Some(chunk) = chunks.try_next().await? {
                 if chunk.len() > 2 * 1024 * 1024 - bytes.len() {
-                    return Err(Error::Deserialization);
+                    return Err(if read {
+                        Error::UnexpectedReadResponse
+                    } else {
+                        Error::Deserialization
+                    });
                 }
                 bytes.extend_from_slice(&chunk);
             }
@@ -138,7 +143,11 @@ impl Graph<'_> {
                     &[token, &connection.access_token],
                 ));
             }
-            serde_json::from_slice(&bytes).map_err(|_| Error::Deserialization)
+            if read {
+                Error::read_response(&bytes)
+            } else {
+                serde_json::from_slice(&bytes).map_err(|_| Error::Deserialization)
+            }
         })
         .await
         .unwrap_or(Err(Error::Timeout));

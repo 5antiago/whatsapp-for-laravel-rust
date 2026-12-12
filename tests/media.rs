@@ -17,6 +17,18 @@ use whatsapp_for_laravel_rust::{ConnectionConfig, Error, MediaId, WhatsAppClient
 
 const TOKEN: &str = "sample-media-token";
 const PHONE: &str = "777";
+
+#[tokio::test]
+async fn malformed_metadata_does_not_report_an_uncertain_write() {
+    let server = Server::start(|_, _| "{".into_response()).await;
+    let error = client(&server.endpoint, PHONE)
+        .media()
+        .retrieve(&id())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("invalid JSON"), "{error}");
+}
 const PDF: &[u8] = b"%PDF-1.7\nexample document\n";
 
 fn client(endpoint: &str, phone: &str) -> WhatsAppClient {

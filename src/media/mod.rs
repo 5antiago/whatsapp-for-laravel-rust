@@ -58,7 +58,7 @@ impl<'a> Media<'a> {
                 .as_deref()
                 .is_some_and(|product| product != "whatsapp")
         {
-            return Err(MediaOperation::Retrieve.failed(Error::Deserialization));
+            return Err(MediaOperation::Retrieve.failed(Error::UnexpectedReadResponse));
         }
         let url = Url::parse(&response.url)
             .ok()

@@ -174,7 +174,7 @@ impl<'a> Flows<'a> {
         let fields = "id,name,status,categories,validation_errors,health_status,json_version,data_api_version,endpoint_uri";
         let flow: Flow = self.0.get(id.as_str(), &[("fields", fields)]).await?;
         if &flow.id != id {
-            return Err(Error::Deserialization);
+            return Err(Error::UnexpectedReadResponse);
         }
         Ok(Flow {
             id: id.clone(),
@@ -191,7 +191,7 @@ impl<'a> Flows<'a> {
         result["preview"]["preview_url"]
             .as_str()
             .map(str::to_owned)
-            .ok_or(Error::Deserialization)
+            .ok_or(Error::UnexpectedReadResponse)
     }
     /// Update a draft name without changing categories.
     pub async fn rename(&self, id: &FlowId, name: &str) -> Result<(), Error> {

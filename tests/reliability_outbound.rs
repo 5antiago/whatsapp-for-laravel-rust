@@ -275,6 +275,47 @@ impl Receives<WhatsAppChannel> for Customer {
 
 struct OrderReady(WhatsAppNotification);
 
+#[laravel::test]
+async fn contact_names_survive_notifications_and_encrypted_jobs() {
+    let app = application(false, 0);
+    app.scope(async || {
+        laravel::db::transaction(async |tx| queue_tables::migrate(tx).await)
+            .await
+            .unwrap();
+        let http = client::fake()
+            .with(SUPPORT_URL, json!({"messages":[{"id":WAMID}]}))
+            .prevent_stray_requests();
+        let support = whatsapp().await.unwrap().connection("support").unwrap();
+        let customer = Customer(WhatsAppId::new(CUSTOMER).unwrap());
+        let message = Message::contacts([whatsapp_for_laravel_rust::Contact::new("Pepe")]);
+        let card = WhatsAppNotification::new(&support, message.clone()).unwrap();
+        notification::to(&customer)
+            .send(OrderReady(card.clone()))
+            .await
+            .unwrap();
+        let mut options = SendQueueOptions::default();
+        options.queue = Some("outbound".into());
+        support
+            .to(CUSTOMER)
+            .queue_with(message, options.clone())
+            .await
+            .unwrap();
+        card.queue_to(customer.0, options).await.unwrap();
+        http.assert_sent_count(1);
+        app.command("queue:work messages --queue=outbound --stop-when-empty")
+            .await
+            .assert_successful();
+        http.assert_sent_count(3);
+        for request in http.sent() {
+            assert_eq!(
+                request.data()["contacts"][0]["name"],
+                json!({"formatted_name":"Pepe","first_name":"Pepe"})
+            );
+        }
+    })
+    .await;
+}
+
 #[laravel::notification]
 impl OrderReady {
     #[via(WhatsAppChannel)]

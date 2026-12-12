@@ -3961,7 +3961,7 @@ dependencies = [
 
 [[package]]
 name = "whatsapp-for-laravel-rust"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",

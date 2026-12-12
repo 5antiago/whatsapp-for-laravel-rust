@@ -153,6 +153,7 @@ impl Profile<'_> {
             )
             .await?
             .one()
+            .map_err(|_| Error::UnexpectedReadResponse)
     }
     /// Submit a partial update for this phone.
     pub async fn update(&self, update: BusinessProfileUpdate) -> Result<(), Error> {

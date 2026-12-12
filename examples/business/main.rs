@@ -51,6 +51,10 @@ async fn approval(event: Event<TemplateStatusUpdated>) {
 }
 
 async fn products(client: &WhatsAppClient) -> laravel::Result<()> {
+    let settings = client.commerce().settings().await?;
+    if settings.is_catalog_visible.is_none() {
+        println!("Meta did not report catalog visibility.");
+    }
     let catalogs = client.commerce().catalogs()?.fetch().await?;
     if let Some(catalog) = catalogs.data.first() {
         let item = ProductRetailerId::new("SKU-1")?;

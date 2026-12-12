@@ -70,6 +70,7 @@ pub enum Message {
     /// One or more shared contact cards.
     Contacts {
         /// Contact cards.
+        #[serde(serialize_with = "contact::serialize_outbound")]
         contacts: Vec<Contact>,
     },
     /// A reaction to a previously received message.
