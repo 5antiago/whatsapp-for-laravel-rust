@@ -21,7 +21,7 @@ async fn doctor(
     reliability.validate(&app, &whatsapp)?;
     let mode = reliability.processing_mode()?;
     console.line(format!(
-        "WhatsApp {}. Laravel Rust 0.3 interface.",
+        "WhatsApp {}. Laravel Rust 0.4 interface.",
         env!("CARGO_PKG_VERSION")
     ));
     console.line(format!(

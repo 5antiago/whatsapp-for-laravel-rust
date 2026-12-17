@@ -2,12 +2,12 @@
 
 An expressive, type-safe, and Laravel-native integration for the WhatsApp Cloud API. Built for Rust, designed for Laravel.
 
-Version 0.5 supports Laravel Rust 0.3 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
+Version 0.6 supports Laravel Rust 0.4 and Rust 1.99 or later. Set an explicit Meta Graph API version. The package validates the version format and passes it through to Meta. The messaging payloads and fixtures use the v27.0 contract. Check the version lifecycle and account capabilities when picking your version. [Graph API versioning](https://developers.facebook.com/docs/graph-api/guides/versioning/) · [Version lifecycle](https://developers.facebook.com/docs/graph-api/changelog/versions) · [Scoped user IDs](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
 
 ## Install and register
 
 ```sh
-cargo add whatsapp-for-laravel-rust@0.5.1
+cargo add whatsapp-for-laravel-rust@0.6.0
 ```
 
 The Rust import is `whatsapp_for_laravel_rust`. The default profile uses inline webhooks and needs no queue or database. The [reliability guide](docs/reliability.md) covers asynchronous and durable deployments, and the [example app](examples/reliability/README.md) runs them locally.
@@ -411,6 +411,7 @@ Use `--no-default-features` for outbound messaging alone. Rich message models, U
 | --- | --- | --- |
 | 0.4 | 0.3 | Adopted the new Connection, Transaction, Query and SQL assertion interfaces |
 | 0.5 | 0.3 | Adds business operations and Flows on the same provider and connections |
+| 0.6 | 0.4 | Requires Laravel Rust 0.4. Public functions and events expose that version's types, so Laravel Rust 0.3 applications cannot use this release |
 
 Keep the existing default features, provider, connection configuration and database schema.
 No new credentials are required for existing sends. Review [management event routing and replay](docs/business-events.md)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0
+
+- Require Laravel Rust 0.4. This release is incompatible with applications on Laravel Rust 0.3 because public functions and events expose re-exported framework types (`laravel::Result`, `laravel::event::Event`).
+
 ## 0.5.1
 
 - Send the complete formatted contact name as `first_name` when no component was supplied. Reject blank names and blank explicit components before sending or queueing.
