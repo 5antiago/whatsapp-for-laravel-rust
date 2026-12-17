@@ -302,8 +302,8 @@ pub(crate) fn standalone_error(error: reqwest::Error) -> Error {
 }
 
 fn install_tls_provider() {
-    // Laravel 0.3 builds Reqwest without a crypto provider and installs ring when the
-    // application starts. A standalone client can be built first, and that panics otherwise.
+    // Laravel Rust builds Reqwest without a process crypto provider and installs one when
+    // the application starts. A standalone client can send first, and that panics otherwise.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();

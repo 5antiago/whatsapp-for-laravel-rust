@@ -25,7 +25,7 @@ validate the local payload and serialize Meta's wire format. The client selects 
 endpoint, and credentials and decodes the result. The provider owns Laravel composition.
 Meta owns decisions about template approval, the customer service window, and account permissions.
 
-Within a Laravel context, the client uses the framework's pooled HTTP client. Laravel Rust 0.3
+Within a Laravel context, the client uses the framework's pooled HTTP client. Laravel Rust 0.4
 requires an active context even for its dedicated client. Clients constructed outside Laravel
 can lazily build a pooled transport through Laravel's public Reqwest re-export. A provider
 client or a client constructed in scope returns an error if it loses scope. This keeps those
@@ -61,7 +61,7 @@ the transactional inbox. [Deployment and rotation](flow-endpoint.md)
 
 The optional media module uses the selected client's transport and Graph version. Under
 Laravel it streams multipart files through `Attachment::from_path`. Binary responses use
-`PendingRequest::stream`. Laravel Rust 0.3 supports paths and bytes for multipart attachments.
+`PendingRequest::stream`. Laravel Rust 0.4 supports paths and bytes for multipart attachments.
 The standalone adapter uses the same Reqwest version through Laravel's facade. Neither
 adapter retries an upload or follows a redirect.
 
